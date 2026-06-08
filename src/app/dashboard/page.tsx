@@ -1987,6 +1987,22 @@ const CodeLabScreen = ({ T }) => {
   const [fileCtxMenu, setFileCtxMenu] = useState(null); // {name, x, y}
   const [renamingFile, setRenamingFile] = useState(null); // filename being renamed
   const [renameValue, setRenameValue] = useState("");
+  // Folder support
+  const [folders, setFolders] = useState<{name:string;expanded:boolean}[]>([]);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [folderCtxMenu, setFolderCtxMenu] = useState<{name:string;x:number;y:number}|null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<string|null>(null);
+  const [renameFolderValue, setRenameFolderValue] = useState("");
+  const [expandedSubFolders, setExpandedSubFolders] = useState<Set<string>>(new Set());
+  const toggleSubFolder = (key: string) => setExpandedSubFolders(prev => { const n = new Set(prev); if(n.has(key)) n.delete(key); else n.add(key); return n; });
+  // Terminal panel
+  const [termOpen, setTermOpen] = useState(false);
+  const [termLines, setTermLines] = useState<{type:string;text:string}[]>([]);
+  const [termCmd, setTermCmd] = useState("");
+  const [termRunId, setTermRunId] = useState<string|null>(null);
+  const [termRunning, setTermRunning] = useState(false);
+  const termEndRef = useRef<any>(null);
   const chatEndRef = useRef(null);
   const editorRef = useRef(null);
 
@@ -1997,6 +2013,30 @@ const CodeLabScreen = ({ T }) => {
   const getLang = (name) => {
     const map = {py:"python",js:"javascript",ts:"typescript",jsx:"javascript",tsx:"typescript",java:"java",cpp:"cpp",c:"c",go:"go",rb:"ruby",sh:"bash",bash:"bash",sql:"sql",cs:"csharp",rs:"rust",swift:"swift",kt:"kotlin",php:"php"};
     return map[getExt(name)] || "text";
+  };
+
+  const createFolder = (name: string) => {
+    const n = name.trim();
+    if (!n || folders.find(f => f.name === n)) { setCreatingFolder(false); setNewFolderName(""); return; }
+    setFolders(p => [...p, {name: n, expanded: true}]);
+    setCreatingFolder(false); setNewFolderName("");
+  };
+  const toggleFolder = (name: string) => setFolders(p => p.map(f => f.name===name ? {...f,expanded:!f.expanded} : f));
+  const deleteFolder = (name: string) => {
+    setFiles(p => p.map(f => (f as any).folder===name ? {...f,folder:null} : f));
+    setFolders(p => p.filter(f => f.name!==name));
+    setFolderCtxMenu(null);
+  };
+  const renameFolder = (oldName: string, newName: string) => {
+    const n = newName.trim();
+    if (!n || n===oldName) { setRenamingFolder(null); return; }
+    setFolders(p => p.map(f => f.name===oldName ? {...f,name:n} : f));
+    setFiles(p => p.map(f => (f as any).folder===oldName ? {...f,folder:n} : f));
+    setRenamingFolder(null);
+  };
+  const moveFileToFolder = (fileName: string, folderName: string|null) => {
+    setFiles(p => p.map(f => f.name===fileName ? {...f,folder:folderName} : f));
+    setFileCtxMenu(null);
   };
 
   const handleFileUpload = (e) => {
@@ -2018,8 +2058,9 @@ const CodeLabScreen = ({ T }) => {
   };
 
   const addFile = (f) => {
-    setFiles(prev => { const ex=prev.findIndex(x=>x.name===f.name); if(ex>=0){const n=[...prev];n[ex]=f;return n;} return [...prev,f]; });
-    setActiveFile(f); setCode(f.content); setOutput(null);
+    const ff = {folder: null, ...f};
+    setFiles(prev => { const ex=prev.findIndex(x=>x.name===ff.name); if(ex>=0){const n=[...prev];n[ex]=ff;return n;} return [...prev,ff]; });
+    setActiveFile(ff); setCode(ff.content); setOutput(null);
   };
 
   const selectFile = (f) => { setActiveFile(f); setCode(f.content); setOutput(null); setAiHint(null); };
@@ -2097,20 +2138,34 @@ const CodeLabScreen = ({ T }) => {
     setInlineGenerating(true);
     try {
       const lang = activeFile?.lang||"python";
-      const prompt = "The developer wrote this comment in a " + lang + " file: \"" + aiHint.text + "\"" +
-        "\n\nExisting code context:\n" + code.slice(0,500) +
-        "\n\nGenerate the " + lang + " implementation for this comment. Return ONLY the code (no explanation, no markdown). The code should be inserted after the comment line.";
+      const allLines = code.split("\n");
+      // Pass everything before this comment as context so AI knows what already exists
+      const existingCode = allLines.slice(0, aiHint.line).join("\n").slice(-2000);
+
+      const prompt = `You are a ${lang} code generator. The developer already has the following code and wants to ADD new functionality.
+
+EXISTING CODE (already written — do NOT repeat or include any of this):
+\`\`\`${lang}
+${existingCode}
+\`\`\`
+
+NEW REQUIREMENT the developer just wrote as a comment:
+"${aiHint.text}"
+
+Rules:
+- Generate ONLY the new code that implements the requirement above
+- Do NOT repeat, duplicate, or reference the existing code
+- Do NOT include the comment line itself
+- Return ONLY raw ${lang} code — no markdown fences, no explanations`;
+
       const text = await aiCall(prompt, 1500);
       const clean = text.replace(/```[a-z]*/g,"").replace(/```/g,"").trim();
-      // Insert after the comment line
-      const lines = code.split("\n");
+      // Insert only after the comment line — never replace existing lines
       const insertAt = aiHint.line + 1;
-      const generated = "\n" + clean + "\n";
-      lines.splice(insertAt, 0, generated);
-      const newCode = lines.join("\n");
+      allLines.splice(insertAt, 0, "\n" + clean + "\n");
+      const newCode = allLines.join("\n");
       setCode(newCode);
       setAiHint(null);
-      // Save
       const u={...activeFile,content:newCode};
       setFiles(p=>p.map(f=>f.name===activeFile?.name?u:f)); setActiveFile(u);
     } catch(e){ console.error(e); }
@@ -2150,14 +2205,93 @@ const CodeLabScreen = ({ T }) => {
   const generateCode = async () => {
     if(!genInput.trim()||generating) return;
     setGenerating(true);
-    const lang=activeFile?.isCode?activeFile.lang:"python";
+    const EXT_LANG: Record<string,string> = {py:"python",js:"javascript",ts:"typescript",jsx:"javascript",tsx:"typescript",java:"java",xml:"xml",properties:"text",yml:"text",yaml:"text",json:"text",html:"text",css:"text",md:"text",sh:"bash",go:"go",rb:"ruby",cpp:"cpp",cs:"csharp",rs:"rust",kt:"kotlin",swift:"swift",php:"php",sql:"sql"};
     try {
-      const text=await aiCall("Write complete working "+lang+" code for: "+genInput+"\nInclude all imports. Return only code, no markdown.",1800);
-      const clean=text.replace(/```[a-z]*/g,"").replace(/```/g,"").trim();
-      const ext={python:"py",javascript:"js",typescript:"ts",java:"java",cpp:"cpp",go:"go"}[lang]||"py";
-      addFile({name:"generated."+ext,content:clean,lang,isCode:true,isBinary:false});
-      setCode(clean); setGenInput("");
-    }catch(e){console.error(e);}
+      const prompt = `You decide: is "${genInput}" a single-file snippet or a multi-file project?
+
+Multi-file projects include: Spring Boot, Django, Express, React app, Angular, Vue, Next.js, Flask, .NET, Laravel, Go module, Gradle/Maven project, or anything that naturally has multiple source files.
+
+If SINGLE FILE respond with ONLY this JSON (no markdown):
+{"type":"single","filename":"main.py","lang":"python","content":"FULL CODE HERE"}
+
+If MULTI-FILE PROJECT respond with ONLY this JSON (no markdown):
+{"type":"multi","projectName":"my-project","files":[{"path":"pom.xml","lang":"xml","content":"..."},{"path":"src/main/java/com/example/Application.java","lang":"java","content":"..."}]}
+
+Rules:
+- Return ONLY valid raw JSON. No markdown. No explanation.
+- File contents must be complete and functional (all imports included)
+- Spring Boot: pom.xml, Application.java, model, repository, service, controller, application.properties
+- React/Next.js: package.json, tsconfig/jsconfig, App, index, at least one component
+- Django: manage.py, settings.py, models.py, views.py, urls.py, requirements.txt
+- Express: package.json, server/index.js, routes, models
+- Match the exact project structure convention for the language/framework`;
+
+      const raw = await aiCall(prompt, 5000);
+      const js = raw.indexOf("{"), je = raw.lastIndexOf("}");
+      if (js === -1) throw new Error("no json");
+      const parsed = JSON.parse(raw.slice(js, je+1));
+
+      if (parsed.type === "multi" && Array.isArray(parsed.files) && parsed.files.length > 1) {
+        // ── Multi-file: create folder + all files ──────────────────────────
+        const folderName = (parsed.projectName || genInput.replace(/[^a-z0-9]/gi,"-").toLowerCase()).slice(0,40);
+        setFolders(prev => prev.find(f=>f.name===folderName) ? prev : [...prev, {name:folderName, expanded:true}]);
+        // Auto-expand all sub-folder paths so the tree is fully visible
+        const autoExpand = new Set<string>();
+        for (const file of parsed.files) {
+          const parts = (file.path as string).split("/");
+          for (let i = 1; i < parts.length; i++) {
+            autoExpand.add(`${folderName}::${parts.slice(0,i).join("/")}`);
+          }
+        }
+        setExpandedSubFolders(prev => new Set([...prev, ...autoExpand]));
+
+        const newFiles = parsed.files.map((file: any) => {
+          const ext = (file.path.split(".").pop()||"txt").toLowerCase();
+          return {
+            name: file.path,
+            content: file.content || "",
+            lang: file.lang || EXT_LANG[ext] || "text",
+            isCode: CODE_EXTS.has(ext),
+            isBinary: false,
+            folder: folderName,
+          };
+        });
+
+        setFiles(prev => {
+          const next = [...prev];
+          for (const nf of newFiles) {
+            const idx = next.findIndex(x => x.name===nf.name && (x as any).folder===nf.folder);
+            if (idx >= 0) next[idx] = nf; else next.push(nf);
+          }
+          return next;
+        });
+
+        // Open first code file
+        const first = newFiles.find((f:any)=>f.isCode) || newFiles[0];
+        setActiveFile(first); setCode(first.content); setOutput(null);
+
+      } else {
+        // ── Single file ────────────────────────────────────────────────────
+        const content = (parsed.content || raw).replace(/```[a-z]*/g,"").replace(/```/g,"").trim();
+        const ext = (parsed.filename||"main.py").split(".").pop()||"py";
+        const f = {name: parsed.filename||"generated."+ext, content, lang: parsed.lang||EXT_LANG[ext]||"python", isCode: CODE_EXTS.has(ext), isBinary:false, folder:null};
+        setFiles(prev=>{ const idx=prev.findIndex(x=>x.name===f.name); if(idx>=0){const n=[...prev];n[idx]=f;return n;} return [...prev,f]; });
+        setActiveFile(f); setCode(content); setOutput(null);
+      }
+      setGenInput("");
+    } catch(e) {
+      console.error("[generateCode]", e);
+      // Fallback: single file
+      try {
+        const lang = activeFile?.isCode ? activeFile.lang : "python";
+        const text = await aiCall("Write complete working "+lang+" code for: "+genInput+"\nReturn only code, no markdown.",1800);
+        const clean = text.replace(/```[a-z]*/g,"").replace(/```/g,"").trim();
+        const ext = {python:"py",javascript:"js",typescript:"ts",java:"java",cpp:"cpp",go:"go"}[lang]||"py";
+        addFile({name:"generated."+ext,content:clean,lang,isCode:true,isBinary:false});
+        setCode(clean);
+      } catch(e2){ console.error(e2); }
+      setGenInput("");
+    }
     setGenerating(false);
   };
 
@@ -2176,6 +2310,70 @@ const CodeLabScreen = ({ T }) => {
     setTimeout(()=>chatEndRef.current?.scrollIntoView({behavior:"smooth"}),100);
   };
 
+  const detectCmd = () => {
+    const has = (name: string) => files.some(f => f.name === name || f.name.endsWith("/"+name));
+    if (has("pom.xml"))          return "mvn spring-boot:run";
+    if (has("build.gradle"))     return "gradle bootRun";
+    if (has("package.json"))     return "npm install && npm start";
+    if (has("requirements.txt")) return "pip install -r requirements.txt && python app.py";
+    if (has("manage.py"))        return "python manage.py runserver";
+    if (has("go.mod"))           return "go run .";
+    if (has("Cargo.toml"))       return "cargo run";
+    if (activeFile?.lang === "python")     return `python ${(activeFile.name.split("/").pop())}`;
+    if (activeFile?.lang === "javascript") return `node ${(activeFile.name.split("/").pop())}`;
+    if (activeFile?.lang === "java") { const c = (activeFile.name.split("/").pop()||"").replace(".java",""); return `javac ${activeFile.name.split("/").pop()} && java ${c}`; }
+    return "";
+  };
+
+  const runTerminal = async () => {
+    if (termRunning || !termCmd.trim()) return;
+    setTermRunning(true);
+    setTermOpen(true);
+    setTermLines([]);
+    const filePayload = files.map((f:any) => ({ path: f.name, content: f.content || "" }));
+    try {
+      const res = await fetch("/api/code-run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files: filePayload, command: termCmd }),
+      });
+      if (!res.ok || !res.body) {
+        const err = await res.json().catch(()=>({error:"Failed"}));
+        setTermLines([{type:"error", text: err.error || "Failed to start process"}]);
+        setTermRunning(false); return;
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const part of parts) {
+          const raw = part.replace(/^data:\s*/, "").trim();
+          if (!raw) continue;
+          try {
+            const msg = JSON.parse(raw);
+            if (msg.type === "runId") { setTermRunId(msg.text); }
+            else if (msg.type === "exit") { setTermRunning(false); setTermRunId(null); setTermLines(p => [...p, {type:"exit", text: msg.text}]); }
+            else { setTermLines(p => [...p, {type: msg.type, text: msg.text}]); }
+          } catch {}
+        }
+        setTimeout(() => termEndRef.current?.scrollIntoView({ behavior: "smooth" }), 30);
+      }
+    } catch (e:any) { setTermLines(p => [...p, {type:"error", text: e.message}]); }
+    setTermRunning(false);
+  };
+
+  const stopTerminal = async () => {
+    if (!termRunId) return;
+    try { await fetch("/api/code-run", { method: "DELETE", headers:{"Content-Type":"application/json"}, body: JSON.stringify({runId: termRunId}) }); } catch {}
+    setTermRunning(false); setTermRunId(null);
+    setTermLines(p => [...p, {type:"exit", text:"\n[Stopped by user]"}]);
+  };
+
   const fmtMsg = (text) => text.split(/(```[\s\S]*?```)/g).map((part,i)=>{
     if(part.startsWith("```")){
       const lines=part.split("\n"),lang2=lines[0].replace("```","").trim()||"code",c2=lines.slice(1,-1).join("\n");
@@ -2190,30 +2388,98 @@ const CodeLabScreen = ({ T }) => {
     return <span key={i} style={{whiteSpace:"pre-wrap",lineHeight:1.7,fontSize:12,color:"#CCC"}}>{part}</span>;
   });
 
+  // Recursive sub-folder tree renderer for files inside a project folder
+  const renderFolderTree = (folderName: string, filesInFolder: any[], pathPrefix: string, indent: number) => {
+    const dirMap = new Map<string, any[]>();
+    const leafFiles: any[] = [];
+    for (const f of filesInFolder) {
+      const relPath = pathPrefix ? f.name.slice(pathPrefix.length + 1) : f.name;
+      const slashIdx = relPath.indexOf("/");
+      if (slashIdx === -1) { leafFiles.push(f); }
+      else { const dir = relPath.slice(0, slashIdx); if(!dirMap.has(dir)) dirMap.set(dir,[]); dirMap.get(dir)!.push(f); }
+    }
+    const pl = 8 + indent * 12;
+    return (<>
+      {[...dirMap.entries()].map(([dir, subFiles]) => {
+        const subPath = pathPrefix ? `${pathPrefix}/${dir}` : dir;
+        const key = `${folderName}::${subPath}`;
+        const isExp = expandedSubFolders.has(key);
+        return (
+          <div key={key}>
+            <div onClick={()=>toggleSubFolder(key)}
+              style={{padding:`3px 8px 3px ${pl}px`,cursor:"pointer",display:"flex",alignItems:"center",gap:4}}
+              onMouseEnter={e=>(e.currentTarget as any).style.background="#2A2D2E"}
+              onMouseLeave={e=>(e.currentTarget as any).style.background="transparent"}>
+              <span style={{fontSize:9,color:"#888",width:10,flexShrink:0}}>{isExp?"▼":"▶"}</span>
+              <span style={{fontSize:13}}>📁</span>
+              <span style={{flex:1,fontSize:12,color:"#CCC",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{dir}</span>
+              <span style={{fontSize:10,color:"#555"}}>{subFiles.length}</span>
+            </div>
+            {isExp && renderFolderTree(folderName, subFiles, subPath, indent+1)}
+          </div>
+        );
+      })}
+      {leafFiles.map((f,i) => {
+        const displayName = f.name.includes("/") ? f.name.split("/").pop() : f.name;
+        return (
+          <div key={i} style={{position:"relative"}} onContextMenu={e=>{e.preventDefault();setFileCtxMenu({name:f.name,x:e.clientX,y:e.clientY});}}>
+            {renamingFile===f.name ? (
+              <div style={{padding:`3px 8px 3px ${pl}px`,display:"flex",alignItems:"center",gap:4,background:"#094771"}}>
+                <span style={{fontSize:13}}>{f.isCode?"📄":"📝"}</span>
+                <input autoFocus value={renameValue} onChange={e=>setRenameValue(e.target.value)}
+                  onKeyDown={e=>{if(e.key==="Enter")renameFile(f.name,renameValue);if(e.key==="Escape")setRenamingFile(null);}}
+                  onBlur={()=>renameFile(f.name,renameValue)}
+                  style={{flex:1,background:"#3C3C3C",border:"1px solid #007ACC",borderRadius:3,color:"white",fontSize:12,padding:"2px 6px",outline:"none",fontFamily:"inherit"}}/>
+              </div>
+            ) : (
+              <div onClick={()=>selectFile(f)}
+                style={{padding:`4px 8px 4px ${pl}px`,cursor:"pointer",display:"flex",alignItems:"center",gap:6,background:af?.name===f.name?"#094771":"transparent",borderLeft:af?.name===f.name?"2px solid #007ACC":"2px solid transparent"}}
+                onMouseEnter={e=>{if(af?.name!==f.name)(e.currentTarget as any).style.background="#2A2D2E";}}
+                onMouseLeave={e=>{if(af?.name!==f.name)(e.currentTarget as any).style.background="transparent";}}>
+                <span style={{fontSize:13}}>{f.isBinary?"📦":f.isCode?"📄":"📝"}</span>
+                <span style={{flex:1,fontSize:12,color:af?.name===f.name?"white":"#CCC",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{displayName}</span>
+                {f.isCode&&!f.isBinary&&<span style={{fontSize:9,background:"#007ACC22",color:"#007ACC",padding:"1px 4px",borderRadius:2,flexShrink:0}}>{f.lang}</span>}
+                <button onClick={e=>{e.stopPropagation();closeFile(f.name);}} style={{background:"none",border:"none",color:"#666",cursor:"pointer",fontSize:11,padding:"0 2px",opacity:af?.name===f.name?1:0}} onMouseEnter={e=>(e.currentTarget as any).style.color="white"} onMouseLeave={e=>(e.currentTarget as any).style.color="#666"}>✕</button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>);
+  };
+
   const lineCount = Math.max(1,(code||"").split("\n").length);
   const af = activeFile;
   const canRun = af?.isCode && !af.isBinary;
 
   // File context menu items
-  const CTX_MENU_ITEMS = (fname) => [
-    {label:"Rename", icon:"✏️", action:()=>{setRenamingFile(fname);setRenameValue(fname);setFileCtxMenu(null);}},
-    {label:"Download", icon:"⬇", action:()=>{downloadFile();setFileCtxMenu(null);}},
-    {label:"Duplicate", icon:"📋", action:()=>{
-      const f=files.find(x=>x.name===fname);
-      if(f){const base=fname.includes(".")?fname.slice(0,fname.lastIndexOf(".")):fname;const ext=getExt(fname);addFile({...f,name:base+"_copy."+ext});}
-      setFileCtxMenu(null);
-    }},
-    {label:"─", icon:"", action:null},
-    {label:"Convert to Python", icon:"🐍", action:()=>convertFile("python")},
-    {label:"Convert to JavaScript", icon:"🟨", action:()=>convertFile("javascript")},
-    {label:"Convert to Java", icon:"☕", action:()=>convertFile("java")},
-    {label:"Convert to TypeScript", icon:"🔷", action:()=>convertFile("typescript")},
-    {label:"─", icon:"", action:null},
-    {label:"Delete", icon:"🗑", action:()=>{closeFile(fname);setFileCtxMenu(null);}, danger:true},
-  ];
+  const CTX_MENU_ITEMS = (fname) => {
+    const fileFolder = (files.find(x=>x.name===fname) as any)?.folder ?? null;
+    return [
+      {label:"Rename", icon:"✏️", action:()=>{setRenamingFile(fname);setRenameValue(fname);setFileCtxMenu(null);}},
+      {label:"Download", icon:"⬇", action:()=>{downloadFile();setFileCtxMenu(null);}},
+      {label:"Duplicate", icon:"📋", action:()=>{
+        const f=files.find(x=>x.name===fname);
+        if(f){const base=fname.includes(".")?fname.slice(0,fname.lastIndexOf(".")):fname;const ext=getExt(fname);addFile({...f,name:base+"_copy."+ext});}
+        setFileCtxMenu(null);
+      }},
+      ...(folders.length>0 ? [
+        {label:"─", icon:"", action:null},
+        ...folders.map(fo=>({label:`Move to ${fo.name}/`, icon:"📁", action:()=>moveFileToFolder(fname,fo.name)})),
+        ...(fileFolder ? [{label:"Remove from folder", icon:"📄", action:()=>moveFileToFolder(fname,null)}] : []),
+      ] : []),
+      {label:"─", icon:"", action:null},
+      {label:"Convert to Python", icon:"🐍", action:()=>convertFile("python")},
+      {label:"Convert to JavaScript", icon:"🟨", action:()=>convertFile("javascript")},
+      {label:"Convert to Java", icon:"☕", action:()=>convertFile("java")},
+      {label:"Convert to TypeScript", icon:"🔷", action:()=>convertFile("typescript")},
+      {label:"─", icon:"", action:null},
+      {label:"Delete", icon:"🗑", action:()=>{closeFile(fname);setFileCtxMenu(null);}, danger:true},
+    ];
+  };
 
   return (
-    <div style={{flex:1,display:"flex",flexDirection:"column",overflow:"hidden",background:"#1E1E1E",fontFamily:"'Segoe UI',system-ui,sans-serif",color:"#CCC",fontSize:13}} onClick={()=>{setFileMenuOpen(false);setFileCtxMenu(null);}}>
+    <div style={{flex:1,display:"flex",flexDirection:"column",overflow:"hidden",background:"#1E1E1E",fontFamily:"'Segoe UI',system-ui,sans-serif",color:"#CCC",fontSize:13}} onClick={()=>{setFileMenuOpen(false);setFileCtxMenu(null);setFolderCtxMenu(null);}}>
 
       {/* TITLE BAR */}
       <div style={{background:"#323233",display:"flex",alignItems:"stretch",height:30,borderBottom:"1px solid #252526",flexShrink:0,userSelect:"none"}}>
@@ -2287,52 +2553,84 @@ const CodeLabScreen = ({ T }) => {
                 <span>Explorer</span>
                 <div style={{display:"flex",gap:6}}>
                   <button onClick={()=>newFile()} title="New File" style={{background:"none",border:"none",color:"#CCC",cursor:"pointer",fontSize:16,padding:2}}>+</button>
+                  <button onClick={()=>{setCreatingFolder(true);setNewFolderName("");}} title="New Folder" style={{background:"none",border:"none",color:"#CCC",cursor:"pointer",fontSize:13,padding:"2px 3px"}}>📁+</button>
                   <label title="Upload" style={{cursor:"pointer",color:"#CCC",fontSize:13,padding:2}}>⬆<input type="file" multiple onChange={handleFileUpload} style={{display:"none"}}/></label>
                 </div>
               </div>
               <div style={{flex:1,overflowY:"auto"}}>
-                {files.length===0?(
+                {/* New folder input */}
+                {creatingFolder&&(
+                  <div style={{padding:"3px 8px",display:"flex",alignItems:"center",gap:4,background:"#1E1E1E",borderBottom:"1px solid #1E1E1E"}}>
+                    <span style={{fontSize:14}}>📁</span>
+                    <input autoFocus value={newFolderName} onChange={e=>setNewFolderName(e.target.value)}
+                      onKeyDown={e=>{if(e.key==="Enter")createFolder(newFolderName);if(e.key==="Escape"){setCreatingFolder(false);setNewFolderName("");}}}
+                      onBlur={()=>{if(newFolderName.trim())createFolder(newFolderName);else{setCreatingFolder(false);setNewFolderName("");}}}
+                      placeholder="folder name"
+                      style={{flex:1,background:"#3C3C3C",border:"1px solid #007ACC",borderRadius:3,color:"white",fontSize:13,padding:"2px 6px",outline:"none",fontFamily:"inherit"}}/>
+                  </div>
+                )}
+                {files.length===0&&folders.length===0&&!creatingFolder?(
                   <div style={{padding:"24px 16px",textAlign:"center",color:"#555"}}>
                     <div style={{fontSize:36,marginBottom:10}}>📁</div>
                     <div style={{fontSize:12}}>No files open</div>
                   </div>
-                ):files.map((f,fi)=>(
-                  <div key={fi} style={{position:"relative"}}
-                    onContextMenu={e=>{e.preventDefault();setFileCtxMenu({name:f.name,x:e.clientX,y:e.clientY});}}>
-                    {renamingFile===f.name?(
-                      <div style={{padding:"3px 8px",display:"flex",alignItems:"center",gap:4,background:"#094771"}}>
-                        <span style={{fontSize:14}}>{f.isCode?"📄":"📝"}</span>
-                        <input autoFocus value={renameValue} onChange={e=>setRenameValue(e.target.value)}
-                          onKeyDown={e=>{if(e.key==="Enter")renameFile(f.name,renameValue);if(e.key==="Escape")setRenamingFile(null);}}
-                          onBlur={()=>renameFile(f.name,renameValue)}
-                          style={{flex:1,background:"#3C3C3C",border:"1px solid #007ACC",borderRadius:3,color:"white",fontSize:13,padding:"2px 6px",outline:"none",fontFamily:"inherit"}}/>
-                      </div>
-                    ):(
-                      <div onClick={()=>selectFile(f)}
-                        style={{padding:"5px 8px",cursor:"pointer",display:"flex",alignItems:"center",gap:6,background:af?.name===f.name?"#094771":"transparent",borderLeft:af?.name===f.name?"2px solid #007ACC":"2px solid transparent",paddingLeft:af?.name===f.name?"6px":"8px"}}
-                        onMouseEnter={e=>{ if(af?.name!==f.name)(e.currentTarget as any).style.background="#2A2D2E"; }}
-                        onMouseLeave={e=>{ if(af?.name!==f.name)(e.currentTarget as any).style.background="transparent"; }}>
-                        <span style={{fontSize:14}}>{f.isBinary?"📦":f.isCode?"📄":"📝"}</span>
-                        <span style={{flex:1,fontSize:13,color:af?.name===f.name?"white":"#CCC",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{f.name}</span>
-                        {f.isCode&&!f.isBinary&&<span style={{fontSize:9,background:"#007ACC22",color:"#007ACC",padding:"1px 4px",borderRadius:2,flexShrink:0}}>{f.lang}</span>}
-                        {/* Ellipsis button */}
-                        <button onClick={e=>{e.stopPropagation();const rect=e.currentTarget.getBoundingClientRect();setFileCtxMenu({name:f.name,x:rect.right,y:rect.bottom});}}
-                          style={{background:"none",border:"none",color:"#666",cursor:"pointer",fontSize:14,padding:"0 3px",opacity:af?.name===f.name?1:0,display:"flex"}}
-                          onMouseEnter={e=>{(e.currentTarget as any).style.opacity="1";(e.currentTarget as any).style.color="white";}}
-                          onMouseLeave={e=>{(e.currentTarget as any).style.opacity=af?.name===f.name?"1":"0";(e.currentTarget as any).style.color="#666";}}
-                          className="file-ellipsis">
-                          ···
-                        </button>
-                        <button onClick={e=>{e.stopPropagation();closeFile(f.name);}}
-                          style={{background:"none",border:"none",color:"#666",cursor:"pointer",fontSize:11,padding:"0 2px",opacity:af?.name===f.name?1:0}}
-                          onMouseEnter={e=>{(e.currentTarget as any).style.color="white";}}
-                          onMouseLeave={e=>{(e.currentTarget as any).style.color="#666";}}>
-                          ✕
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                ):(
+                  <>
+                  {/* Folders */}
+                  {folders.map((folder,fi)=>(
+                    <div key={fi}>
+                      {/* Folder row */}
+                      {renamingFolder===folder.name?(
+                        <div style={{padding:"3px 8px",display:"flex",alignItems:"center",gap:4,background:"#094771"}}>
+                          <span style={{fontSize:14}}>📁</span>
+                          <input autoFocus value={renameFolderValue} onChange={e=>setRenameFolderValue(e.target.value)}
+                            onKeyDown={e=>{if(e.key==="Enter")renameFolder(folder.name,renameFolderValue);if(e.key==="Escape")setRenamingFolder(null);}}
+                            onBlur={()=>renameFolder(folder.name,renameFolderValue)}
+                            style={{flex:1,background:"#3C3C3C",border:"1px solid #007ACC",borderRadius:3,color:"white",fontSize:13,padding:"2px 6px",outline:"none",fontFamily:"inherit"}}/>
+                        </div>
+                      ):(
+                        <div onClick={()=>toggleFolder(folder.name)}
+                          onContextMenu={e=>{e.preventDefault();setFolderCtxMenu({name:folder.name,x:e.clientX,y:e.clientY});}}
+                          style={{padding:"4px 8px",cursor:"pointer",display:"flex",alignItems:"center",gap:5}}
+                          onMouseEnter={e=>(e.currentTarget as any).style.background="#2A2D2E"}
+                          onMouseLeave={e=>(e.currentTarget as any).style.background="transparent"}>
+                          <span style={{fontSize:9,color:"#888",width:10,flexShrink:0}}>{folder.expanded?"▼":"▶"}</span>
+                          <span style={{fontSize:14}}>📁</span>
+                          <span style={{flex:1,fontSize:13,color:"#CCC",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{folder.name}</span>
+                          <span style={{fontSize:10,color:"#555"}}>{files.filter(f=>(f as any).folder===folder.name).length}</span>
+                        </div>
+                      )}
+                      {/* Files inside folder — recursive sub-folder tree */}
+                      {folder.expanded && renderFolderTree(folder.name, files.filter(f=>(f as any).folder===folder.name), "", 1)}
+                    </div>
+                  ))}
+                  {/* Root files (no folder) */}
+                  {files.filter(f=>!(f as any).folder).map((f,fi)=>(
+                    <div key={fi} style={{position:"relative"}} onContextMenu={e=>{e.preventDefault();setFileCtxMenu({name:f.name,x:e.clientX,y:e.clientY});}}>
+                      {renamingFile===f.name?(
+                        <div style={{padding:"3px 8px",display:"flex",alignItems:"center",gap:4,background:"#094771"}}>
+                          <span style={{fontSize:14}}>{f.isCode?"📄":"📝"}</span>
+                          <input autoFocus value={renameValue} onChange={e=>setRenameValue(e.target.value)}
+                            onKeyDown={e=>{if(e.key==="Enter")renameFile(f.name,renameValue);if(e.key==="Escape")setRenamingFile(null);}}
+                            onBlur={()=>renameFile(f.name,renameValue)}
+                            style={{flex:1,background:"#3C3C3C",border:"1px solid #007ACC",borderRadius:3,color:"white",fontSize:13,padding:"2px 6px",outline:"none",fontFamily:"inherit"}}/>
+                        </div>
+                      ):(
+                        <div onClick={()=>selectFile(f)}
+                          style={{padding:"5px 8px",cursor:"pointer",display:"flex",alignItems:"center",gap:6,background:af?.name===f.name?"#094771":"transparent",borderLeft:af?.name===f.name?"2px solid #007ACC":"2px solid transparent",paddingLeft:af?.name===f.name?"6px":"8px"}}
+                          onMouseEnter={e=>{if(af?.name!==f.name)(e.currentTarget as any).style.background="#2A2D2E";}}
+                          onMouseLeave={e=>{if(af?.name!==f.name)(e.currentTarget as any).style.background="transparent";}}>
+                          <span style={{fontSize:14}}>{f.isBinary?"📦":f.isCode?"📄":"📝"}</span>
+                          <span style={{flex:1,fontSize:13,color:af?.name===f.name?"white":"#CCC",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{f.name}</span>
+                          {f.isCode&&!f.isBinary&&<span style={{fontSize:9,background:"#007ACC22",color:"#007ACC",padding:"1px 4px",borderRadius:2,flexShrink:0}}>{f.lang}</span>}
+                          <button onClick={e=>{e.stopPropagation();const rect=e.currentTarget.getBoundingClientRect();setFileCtxMenu({name:f.name,x:rect.right,y:rect.bottom});}} style={{background:"none",border:"none",color:"#666",cursor:"pointer",fontSize:14,padding:"0 3px",opacity:af?.name===f.name?1:0,display:"flex"}} onMouseEnter={e=>{(e.currentTarget as any).style.opacity="1";(e.currentTarget as any).style.color="white";}} onMouseLeave={e=>{(e.currentTarget as any).style.opacity=af?.name===f.name?"1":"0";(e.currentTarget as any).style.color="#666";}} className="file-ellipsis">···</button>
+                          <button onClick={e=>{e.stopPropagation();closeFile(f.name);}} style={{background:"none",border:"none",color:"#666",cursor:"pointer",fontSize:11,padding:"0 2px",opacity:af?.name===f.name?1:0}} onMouseEnter={e=>(e.currentTarget as any).style.color="white"} onMouseLeave={e=>(e.currentTarget as any).style.color="#666"}>✕</button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  </>
+                )}
               </div>
               <div style={{borderTop:"1px solid #1E1E1E",padding:"8px"}}>
                 <div style={{fontSize:10,color:"#555",marginBottom:5,textAlign:"center"}}>⚡ Generate with AI</div>
@@ -2383,10 +2681,10 @@ const CodeLabScreen = ({ T }) => {
           {/* File tabs */}
           <div style={{background:"#252526",display:"flex",alignItems:"stretch",borderBottom:"1px solid #1E1E1E",flexShrink:0,overflowX:"auto",minHeight:35}}>
             {files.map((f,i)=>(
-              <div key={i} onClick={()=>selectFile(f)}
+              <div key={i} onClick={()=>selectFile(f)} title={f.name}
                 style={{display:"flex",alignItems:"center",gap:6,padding:"0 14px",fontSize:13,cursor:"pointer",whiteSpace:"nowrap",background:af?.name===f.name?"#1E1E1E":"#2D2D2D",color:af?.name===f.name?"#CCC":"#888",borderBottom:af?.name===f.name?"1.5px solid #007ACC":"1.5px solid transparent",borderRight:"1px solid #1E1E1E"}}>
                 <span style={{fontSize:12}}>{f.isBinary?"📦":f.isCode?"📄":"📝"}</span>
-                <span>{f.name}</span>
+                <span>{f.name.includes("/") ? f.name.split("/").pop() : f.name}</span>
                 <span onClick={e=>{e.stopPropagation();closeFile(f.name);}} style={{color:"#555",cursor:"pointer",fontSize:11}}
                   onMouseEnter={e=>(e.currentTarget as any).style.color="#CCC"} onMouseLeave={e=>(e.currentTarget as any).style.color="#555"}>✕</span>
               </div>
@@ -2485,12 +2783,53 @@ const CodeLabScreen = ({ T }) => {
             </div>
           )}
 
+          {/* Terminal panel */}
+          {termOpen&&(
+            <div style={{borderTop:"2px solid #252526",background:"#0C0C0C",height:220,display:"flex",flexDirection:"column",flexShrink:0}}>
+              <div style={{background:"#252526",padding:"3px 10px",display:"flex",alignItems:"center",gap:6,borderBottom:"1px solid #1E1E1E",flexShrink:0}}>
+                <span style={{fontSize:11,fontWeight:700,color:"#AAA",marginRight:4}}>⬛ Terminal</span>
+                <input value={termCmd} onChange={e=>setTermCmd(e.target.value)}
+                  onKeyDown={e=>{if(e.key==="Enter")runTerminal();}}
+                  placeholder="e.g. mvn spring-boot:run"
+                  style={{flex:1,background:"#1E1E1E",border:"1px solid #3C3C3C",borderRadius:3,color:"#D4D4D4",fontSize:11,padding:"2px 8px",outline:"none",fontFamily:"monospace"}}/>
+                <button onClick={runTerminal} disabled={termRunning||!termCmd.trim()}
+                  style={{padding:"2px 10px",background:termRunning||!termCmd.trim()?"#333":"#007ACC",border:"none",borderRadius:3,color:"white",fontSize:11,cursor:termRunning||!termCmd.trim()?"not-allowed":"pointer",display:"flex",alignItems:"center",gap:4,whiteSpace:"nowrap"}}>
+                  {termRunning?<><div style={{width:8,height:8,borderRadius:"50%",border:"1.5px solid white",borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>Running...</>:"▶ Run"}
+                </button>
+                {termRunning&&<button onClick={stopTerminal}
+                  style={{padding:"2px 10px",background:"#C72E2E",border:"none",borderRadius:3,color:"white",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>⏹ Stop</button>}
+                <button onClick={()=>setTermLines([])} style={{background:"none",border:"none",color:"#555",cursor:"pointer",fontSize:11,whiteSpace:"nowrap"}}
+                  onMouseEnter={e=>(e.currentTarget as any).style.color="#CCC"} onMouseLeave={e=>(e.currentTarget as any).style.color="#555"}>Clear</button>
+                <button onClick={()=>setTermOpen(false)} style={{background:"none",border:"none",color:"#555",cursor:"pointer",fontSize:13}}
+                  onMouseEnter={e=>(e.currentTarget as any).style.color="#CCC"} onMouseLeave={e=>(e.currentTarget as any).style.color="#555"}>✕</button>
+              </div>
+              <div style={{flex:1,overflowY:"auto",padding:"8px 14px",fontFamily:"'Courier New',Consolas,monospace",fontSize:12,lineHeight:1.6}}>
+                {termLines.length===0&&!termRunning&&<div style={{color:"#444",fontSize:11}}>No output yet. Enter a command above and click ▶ Run.</div>}
+                {termLines.map((line,i)=>(
+                  <div key={i} style={{
+                    color: line.type==="stderr"?"#F48771":line.type==="error"?"#EF4444":line.type==="exit"?"#666":line.type==="cmd"?"#9CDCFE":line.type==="info"?"#444":"#CCCCCC",
+                    whiteSpace:"pre-wrap", wordBreak:"break-all"
+                  }}>{line.text}</div>
+                ))}
+                {termRunning&&<div style={{display:"flex",alignItems:"center",gap:6,color:"#4EC9B0",fontSize:11,marginTop:4}}>
+                  <div style={{width:6,height:6,borderRadius:"50%",background:"#4EC9B0",animation:"pulse 1s ease-in-out infinite alternate"}}/>process running...
+                </div>}
+                <div ref={termEndRef}/>
+              </div>
+            </div>
+          )}
+
           {/* Status bar */}
           <div style={{background:"#007ACC",padding:"2px 14px",display:"flex",alignItems:"center",gap:16,flexShrink:0,fontSize:11,color:"white"}}>
             <span>{af?`${af.isBinary?"📦 "+getExt(af.name).toUpperCase():af.isCode?"⚡ "+af.lang:"📝 Text"}`:""}</span>
             <span>{lineCount} lines</span>
             {aiHint&&<span style={{background:"rgba(108,99,255,0.4)",padding:"1px 8px",borderRadius:10}}>✨ AI hint active — press ⚡ Generate or Esc to dismiss</span>}
             <span style={{marginLeft:"auto",opacity:0.8}}>Ctrl+S: Save &nbsp; {canRun?"Ctrl+Enter: Run":af?"Ctrl+Enter: Analyse":""}</span>
+            <button onClick={()=>{ const c=detectCmd(); if(c&&!termCmd) setTermCmd(c); setTermOpen(v=>!v); }}
+              style={{background:termOpen?"rgba(0,0,0,0.25)":"transparent",border:"none",color:"white",cursor:"pointer",fontSize:11,padding:"0 8px",height:"100%",borderRadius:2,opacity:0.9}}
+              onMouseEnter={e=>(e.currentTarget as any).style.opacity="1"} onMouseLeave={e=>(e.currentTarget as any).style.opacity="0.9"}>
+              ⬛ Terminal
+            </button>
           </div>
         </div>
       </div>
@@ -2508,6 +2847,24 @@ const CodeLabScreen = ({ T }) => {
                 <span style={{width:16,fontSize:12}}>{item.icon}</span>{item.label}
               </div>
           )}
+        </div>
+      )}
+
+      {/* FOLDER CONTEXT MENU */}
+      {folderCtxMenu&&(
+        <div onClick={e=>e.stopPropagation()} style={{position:"fixed",left:folderCtxMenu.x,top:folderCtxMenu.y,background:"#252526",border:"1px solid #3C3C3C",borderRadius:4,minWidth:180,zIndex:500,boxShadow:"0 4px 20px rgba(0,0,0,0.5)"}}>
+          <div style={{padding:"4px 12px",fontSize:10,color:"#666",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",borderBottom:"1px solid #3C3C3C"}}>📁 {folderCtxMenu.name}</div>
+          {[
+            {label:"Rename", icon:"✏️", action:()=>{setRenamingFolder(folderCtxMenu.name);setRenameFolderValue(folderCtxMenu.name);setFolderCtxMenu(null);}},
+            {label:"Delete folder", icon:"🗑", action:()=>deleteFolder(folderCtxMenu.name), danger:true},
+          ].map((item,i)=>(
+            <div key={i} onClick={item.action}
+              style={{padding:"5px 16px",cursor:"pointer",display:"flex",alignItems:"center",gap:10,fontSize:13,color:(item as any).danger?"#EF4444":"#CCC"}}
+              onMouseEnter={e=>(e.currentTarget as any).style.background=(item as any).danger?"rgba(239,68,68,0.15)":"#094771"}
+              onMouseLeave={e=>(e.currentTarget as any).style.background="transparent"}>
+              <span style={{width:16,fontSize:12}}>{item.icon}</span>{item.label}
+            </div>
+          ))}
         </div>
       )}
 
@@ -4037,9 +4394,70 @@ const CVViewerScreen = ({ cvData, setCvData, T, cvHtmlProp, cvRawProp }) => {
   const [activeTab, setActiveTab] = useState("Home");
   const [showFileMenu, setShowFileMenu] = useState(false);
   const [wordCount, setWordCount] = useState(0);
+  const [isEditing, setIsEditing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyMsg, setApplyMsg] = useState("");
 
   const exec = (cmd, val = null) => {
     try { document.execCommand(cmd, false, val); } catch(e) {}
+  };
+
+  const setEditableState = (editable: boolean) => {
+    if (!containerRef.current) return;
+    containerRef.current.querySelectorAll("section.docx").forEach((page: any) => {
+      page.contentEditable = editable ? "true" : "false";
+      page.style.cursor = editable ? "text" : "default";
+      page.style.outline = editable ? "2px solid #2B579A" : "none";
+    });
+    containerRef.current.querySelectorAll(".docx-wrapper > *").forEach((el: any) => {
+      if (el.tagName !== "STYLE") el.contentEditable = editable ? "true" : "false";
+    });
+  };
+
+  const applyChanges = async () => {
+    if (!containerRef.current) return;
+    const text = containerRef.current.innerText || "";
+    if (text.trim().length < 30) return;
+    setApplying(true);
+    setApplyMsg("");
+    try {
+      const res = await fetch("/api/reparse-cv", {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const data = await res.json();
+      if (data.success && data.parsed) {
+        const p = data.parsed;
+        const newData = {
+          ...cvData,
+          ...(p.name ? { name: p.name } : {}),
+          ...(p.role ? { role: p.role } : {}),
+          ...(p.email ? { email: p.email } : {}),
+          ...(p.phone ? { phone: p.phone } : {}),
+          ...(p.location ? { location: p.location } : {}),
+          ...(p.linkedin ? { linkedin: p.linkedin } : {}),
+          ...(p.summary ? { summary: p.summary } : {}),
+          experience: (p.experiences || []).map((e: any) => ({ role: e.role, company: e.company, period: e.period, location: e.location, bullets: e.bullets || [] })),
+          education: (p.education || []).map((e: any) => ({ degree: e.degree, institute: e.institute, period: e.period, score: e.score })),
+          skills: p.skills || cvData.skills,
+          projects: (p.projects || []).map((pj: any) => ({ name: pj.name, desc: pj.desc, impact: pj.impact })),
+          certifications: (p.certifications || []).map((c: any) => typeof c === "string" ? c : c.name).filter(Boolean),
+        };
+        setCvData(newData);
+        setIsEditing(false);
+        setEditableState(false);
+        setApplyMsg("Profile updated across all screens!");
+        setTimeout(() => setApplyMsg(""), 4000);
+      } else {
+        setApplyMsg(data.error || "Failed to parse changes");
+        setTimeout(() => setApplyMsg(""), 4000);
+      }
+    } catch {
+      setApplyMsg("Network error. Try again.");
+      setTimeout(() => setApplyMsg(""), 4000);
+    }
+    setApplying(false);
   };
 
   const renderDocx = async (base64) => {
@@ -4068,45 +4486,52 @@ const CVViewerScreen = ({ cvData, setCvData, T, cvHtmlProp, cvRawProp }) => {
         useBase64URL: true,
       });
 
-      // Make editable + fix scaling
+      // Post-render: fix headers, scaling, read-only
       setTimeout(() => {
         if (!containerRef.current) return;
         const wrapper = wrapperRef.current;
         if (!wrapper) return;
 
-        // Make ALL text-containing elements editable
+        // ── Fix headers / footers ──────────────────────────────────────────
+        // docx-preview can position them absolute inside the section;
+        // make every header/footer visible and its parent overflow-visible
+        containerRef.current.querySelectorAll("header, footer, [class*='header'], [class*='footer']").forEach((el: any) => {
+          el.style.display = "block";
+          el.style.visibility = "visible";
+          el.style.overflow = "visible";
+          // Walk up and ensure no ancestor clips it (stop at the container)
+          let p = el.parentElement;
+          while (p && p !== containerRef.current) {
+            const ov = window.getComputedStyle(p).overflow;
+            if (ov === "hidden") p.style.overflow = "visible";
+            p = p.parentElement;
+          }
+        });
+
+        // ── Scale each page to fit, set read-only ─────────────────────────
         const pages = containerRef.current.querySelectorAll("section.docx");
         const availW = wrapper.clientWidth - 40;
         pages.forEach((page: any) => {
-          // Set contenteditable on the page itself
-          page.contentEditable = "true";
+          page.contentEditable = "false";
           page.style.outline = "none";
-          page.style.cursor = "text";
-          // Also make all child elements inherit editing
-          page.querySelectorAll("p, span, td, li, h1, h2, h3, h4, div").forEach((el: any) => {
-            el.style.cursor = "text";
-          });
-          // Scale to fit
+          page.style.cursor = "default";
           const pw = page.scrollWidth;
           if (pw > availW && availW > 0) {
-            const scale = (availW) / pw;
+            const scale = availW / pw;
             page.style.transform = `scale(${scale})`;
             page.style.transformOrigin = "top center";
             page.style.marginBottom = `${-(pw * (1 - scale))}px`;
           }
         });
 
-        // Also try making the wrapper div editable as fallback
-        const allDivs = containerRef.current.querySelectorAll(".docx-wrapper > *");
-        allDivs.forEach((el: any) => {
-          if (el.tagName !== "STYLE") el.contentEditable = "true";
+        containerRef.current.querySelectorAll(".docx-wrapper > *").forEach((el: any) => {
+          if (el.tagName !== "STYLE") el.contentEditable = "false";
         });
 
-        // Word count
         const text = containerRef.current.innerText || "";
         setWordCount(text.trim().split(/\s+/).filter(Boolean).length);
         wrapper.scrollTop = 0;
-      }, 300);
+      }, 400);
 
       setRendered(true);
       setLoading(false);
@@ -4169,9 +4594,16 @@ const CVViewerScreen = ({ cvData, setCvData, T, cvHtmlProp, cvRawProp }) => {
         <div style={{ flex:1, textAlign:"center", fontSize:13, color:"white", fontWeight:500 }}>
           {fileName} — HAAI
         </div>
-        <div style={{ display:"flex", gap:8 }}>
-          <button style={{ fontSize:12, color:"white", background:"rgba(255,255,255,0.15)", border:"1px solid rgba(255,255,255,0.3)", borderRadius:3, padding:"3px 12px", cursor:"pointer", fontFamily:"inherit" }}>Editing ▾</button>
-          <button style={{ fontSize:12, color:"white", background:"#0F6CBD", border:"none", borderRadius:3, padding:"3px 14px", cursor:"pointer", fontFamily:"inherit", fontWeight:700 }}>Share</button>
+        <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+          {applyMsg && <span style={{ fontSize:11, color: applyMsg.includes("updated") ? "#6EE7B7" : "#FCA5A5", fontWeight:600 }}>{applyMsg}</span>}
+          {isEditing ? (
+            <>
+              <button onClick={() => { setIsEditing(false); setEditableState(false); }} style={{ fontSize:12, color:"white", background:"rgba(255,255,255,0.15)", border:"1px solid rgba(255,255,255,0.3)", borderRadius:3, padding:"3px 12px", cursor:"pointer", fontFamily:"inherit" }}>Cancel</button>
+              <button onClick={applyChanges} disabled={applying} style={{ fontSize:12, color:"white", background:"#107C41", border:"none", borderRadius:3, padding:"3px 14px", cursor:"pointer", fontFamily:"inherit", fontWeight:700, opacity: applying ? 0.7 : 1 }}>{applying ? "Applying..." : "✓ Apply Changes"}</button>
+            </>
+          ) : (
+            <button onClick={() => { setIsEditing(true); setEditableState(true); }} style={{ fontSize:12, color:"white", background:"rgba(255,255,255,0.15)", border:"1px solid rgba(255,255,255,0.3)", borderRadius:3, padding:"3px 12px", cursor:"pointer", fontFamily:"inherit" }}>✏️ Edit</button>
+          )}
         </div>
       </div>
 
@@ -4378,7 +4810,7 @@ const CVViewerScreen = ({ cvData, setCvData, T, cvHtmlProp, cvRawProp }) => {
           <TB onClick={()=>exec("undo")} title="Undo (Ctrl+Z)" style={{ width:28, height:28, fontSize:17 }}>↩</TB>
           <TB onClick={()=>exec("redo")} title="Redo (Ctrl+Y)" style={{ width:28, height:28, fontSize:17 }}>↪</TB>
           <Sep/>
-          <TB style={{ padding:"3px 10px", height:28, color:"#C55", border:"1px solid #C55", fontWeight:700, fontSize:12, gap:5 }}>✏️ Editing</TB>
+          <TB onClick={() => { if (isEditing) { setIsEditing(false); setEditableState(false); } else { setIsEditing(true); setEditableState(true); } }} style={{ padding:"3px 10px", height:28, color: isEditing ? "#107C41" : "#C55", border:`1px solid ${isEditing ? "#107C41" : "#C55"}`, fontWeight:700, fontSize:12, gap:5 }}>{isEditing ? "✓ Editing" : "✏️ Edit"}</TB>
         </div>
       </div>
       )}
@@ -4485,27 +4917,26 @@ const CVViewerScreen = ({ cvData, setCvData, T, cvHtmlProp, cvRawProp }) => {
           padding: 24px 20px 60px !important;
           min-height: 100%;
         }
+        /* Do NOT override height/overflow — let docx-preview control page dimensions */
         .docx-wrapper > section.docx {
           box-shadow: 0 4px 24px rgba(0,0,0,0.5) !important;
           margin: 0 auto 20px !important;
           outline: none !important;
           background: white !important;
-          overflow: visible !important;
         }
-        /* Header must be visible - docx-preview puts it inside section */
+        /* Headers/footers: ensure visible (JS also walks up to unclip) */
         .docx-wrapper header,
-        .docx-wrapper .docx-header,
+        .docx-wrapper footer,
         .docx-wrapper [class*="header"],
-        .docx-wrapper > section.docx > div:first-child {
+        .docx-wrapper [class*="footer"] {
           display: block !important;
           visibility: visible !important;
           overflow: visible !important;
+          opacity: 1 !important;
         }
-        /* All text cursor */
-        .docx-wrapper * {
-          cursor: text;
-          -webkit-font-smoothing: antialiased;
-        }
+        .docx-wrapper * { -webkit-font-smoothing: antialiased; }
+        [contenteditable="true"] * { cursor: text !important; }
+        [contenteditable="false"] * { cursor: default !important; }
       `}</style>
     </div>
   );
