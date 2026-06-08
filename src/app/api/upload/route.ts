@@ -153,29 +153,39 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Could not extract text. Try saving as PDF." }, { status: 400 });
     }
 
-    // Try to extract name from Word header XML (where it often lives)
+    // Extract all text from Word header/footer XML sections (mammoth misses these)
+    // This is where name, phone, email often live in DOCX CVs
     let headerName = "";
-    try {
-      const mammoth = require("mammoth");
-      // extractRawText from header section
-      const JSZip = require("jszip");
-      const zip = await JSZip.loadAsync(buffer);
-      const headerFile = zip.file("word/header1.xml");
-      if (headerFile) {
-        const headerXml = await headerFile.async("text");
-        // Extract text nodes from header XML
-        const texts = [...headerXml.matchAll(/<w:t[^>]*>([^<]+)<\/w:t>/g)].map(m => m[1].trim()).filter(Boolean);
-        // Name is typically short, all-caps or title case, no @ or numbers
-        for (const t of texts) {
-          if (t.length > 2 && t.length < 40 && !t.includes("@") && !/\d{5}/.test(t) && !/Email|Contact|Phone|Mobile/i.test(t)) {
-            headerName = t.trim();
-            break;
+    let headerText = "";
+    const isDocxFile = file.name.toLowerCase().match(/\.docx?$/);
+    if (isDocxFile) {
+      try {
+        const JSZip = require("jszip");
+        const zip = await JSZip.loadAsync(buffer);
+        const headerFooterFiles = ["word/header1.xml", "word/header2.xml", "word/header3.xml", "word/footer1.xml", "word/footer2.xml"];
+        for (const hf of headerFooterFiles) {
+          const entry = zip.file(hf);
+          if (!entry) continue;
+          const xml = await entry.async("text");
+          const texts = [...xml.matchAll(/<w:t[^>]*>([^<]+)<\/w:t>/g)].map(m => m[1].trim()).filter(Boolean);
+          headerText += texts.join(" ") + "\n";
+          // Pick name from first header (short, no @ or long digit runs)
+          if (!headerName && hf === "word/header1.xml") {
+            for (const t of texts) {
+              if (t.length > 2 && t.length < 40 && !t.includes("@") && !/\d{5}/.test(t) && !/Email|Contact|Phone|Mobile/i.test(t)) {
+                headerName = t.trim();
+                break;
+              }
+            }
           }
         }
-        console.log("[UPLOAD] Header name extracted:", headerName);
+        if (headerText.trim()) {
+          rawText = headerText + "\n" + rawText;
+          console.log(`[UPLOAD] Header/footer text prepended (${headerText.length} chars): "${headerText.slice(0, 120)}"`);
+        }
+      } catch(e) {
+        console.log("[UPLOAD] Header extraction skipped:", (e as any).message);
       }
-    } catch(e) {
-      console.log("[UPLOAD] Header name extraction skipped:", (e as any).message);
     }
 
     // AI parse
@@ -189,6 +199,22 @@ export async function POST(req: NextRequest) {
       console.log(`[UPLOAD] Parsed: name=${parsed.name} exp=${parsed.experiences?.length} proj=${parsed.projects?.length}`);
     } catch (e: any) {
       return NextResponse.json({ error: "AI parsing failed: " + e.message }, { status: 500 });
+    }
+
+    // Validate that the submitted phone appears in the raw CV text
+    // Strip all non-digits from the CV and check if the 10-digit phone (or its +91 variant) is present
+    const cvDigits = rawText.replace(/\D/g, "");
+    const phoneFoundInCv = cvDigits.includes(phone) || cvDigits.includes("91" + phone);
+    // Extract all 10-digit sequences from CV for debug
+    const cvPhoneMatches = rawText.match(/[\d\s\-\+\.]{10,16}/g)?.map(m => m.replace(/\D/g, "").slice(-10)).filter(d => d.length === 10) ?? [];
+    console.log(`[UPLOAD] Phone check:`);
+    console.log(`  submitted   = "${phone}"`);
+    console.log(`  AI parsed   = "${toStr(parsed.phone)}"`);
+    console.log(`  CV all-digits (first 80) = "${cvDigits.slice(0, 80)}"`);
+    console.log(`  CV 10-digit candidates = ${JSON.stringify([...new Set(cvPhoneMatches)])}`);
+    console.log(`  found = ${phoneFoundInCv}`);
+    if (!phoneFoundInCv) {
+      return NextResponse.json({ error: "Mobile number should match the one in your CV" }, { status: 400 });
     }
 
     // Build final standalone HTML (header already embedded by python converter)

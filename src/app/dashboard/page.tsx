@@ -1713,7 +1713,7 @@ const UploadScreen = ({ onNext, onBack, onExistingUser, T }) => {
         <div style={{ position: "absolute", top: "10%", left: "20%", width: 300, height: 300, borderRadius: "50%", background: "radial-gradient(circle,rgba(108,99,255,0.08) 0%,transparent 70%)", animation: "orb 8s ease-in-out infinite" }} />
       </div>
       <div style={{ maxWidth: 520, width: "100%", textAlign: "center" }}>
-        <button onClick={onBack} style={{ background: "none", border: "none", color: T.textMuted, cursor: "pointer", fontSize: 13, marginBottom: 24, fontFamily: "'DM Sans',sans-serif" }}>← Back</button>
+        <button onClick={() => { if (step === "upload") { setStep("mobile"); setUploadError(""); setUploaded(false); } else { onBack(); } }} style={{ background: "none", border: "none", color: T.textMuted, cursor: "pointer", fontSize: 13, marginBottom: 24, fontFamily: "'DM Sans',sans-serif" }}>← Back</button>
         <h1 className="fade-up-1" style={{ ...SG, fontSize: 36, fontWeight: 700, lineHeight: 1.1, letterSpacing: "-0.03em", color: T.text }}>
           {step === "mobile"
             ? <>Enter your<br /><span style={{ background: "linear-gradient(135deg,#6C63FF,#A78BFA)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>mobile number</span></>
@@ -1733,12 +1733,13 @@ const UploadScreen = ({ onNext, onBack, onExistingUser, T }) => {
             </button>
           </div>
         ) : (
+          <>
           <div className="fade-up-3"
             onDragOver={e => { e.preventDefault(); setDragging(true); }}
             onDragLeave={() => setDragging(false)}
             onDrop={e => { e.preventDefault(); setDragging(false); doUpload(e.dataTransfer.files[0]); }}
-            onClick={() => { const inp = document.createElement('input'); inp.type='file'; inp.accept='.pdf,.doc,.docx,.txt'; inp.onchange=(e)=>doUpload(e.target.files[0]); inp.click(); }}
-            style={{ marginTop: 32, border: uploaded ? "2px solid transparent" : `2px dashed ${dragging ? "#6C63FF" : T.border}`, borderRadius: 20, padding: "48px 40px", cursor: "pointer", background: dragging ? T.accentSoft : uploaded ? T.greenSoft : "rgba(128,128,160,0.03)", transition: "all 0.25s", position: "relative", overflow: "visible" }}>
+            onClick={() => { if (uploaded) return; const inp = document.createElement('input'); inp.type='file'; inp.accept='.pdf,.doc,.docx,.txt'; inp.onchange=(e)=>doUpload(e.target.files[0]); inp.click(); }}
+            style={{ marginTop: 32, border: uploaded ? "2px solid transparent" : `2px dashed ${dragging ? "#6C63FF" : T.border}`, borderRadius: 20, padding: "48px 40px", cursor: uploaded ? "default" : "pointer", background: dragging ? T.accentSoft : uploaded ? T.greenSoft : "rgba(128,128,160,0.03)", transition: "all 0.25s", position: "relative", overflow: "visible" }}>
             {/* Animated rotating border when processing */}
             {uploaded && (
               <div style={{ position:"absolute", inset:-3, borderRadius:23, pointerEvents:"none", zIndex:10, overflow:"hidden" }}>
@@ -1770,6 +1771,12 @@ const UploadScreen = ({ onNext, onBack, onExistingUser, T }) => {
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 6, color: T.text }}>{uploaded ? "Processing your CV..." : dragging ? "Drop it here!" : "Drop your CV here"}</div>
             <div style={{ fontSize: 13, color: T.textMuted }}>{uploaded ? "AI is extracting your profile data" : "PDF, DOCX · or click to browse"}</div>
           </div>
+          {uploadError && (
+            <div style={{ marginTop: 16, padding: "12px 16px", background: T.redSoft, border: `1px solid ${T.red}40`, borderRadius: 12, fontSize: 13, color: T.red, textAlign: "center" }}>
+              {uploadError}
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>
