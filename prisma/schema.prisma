@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String    @id @default(cuid())
+  phone     String    @unique
+  email     String?   @unique
+  name      String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  profile   Profile?
+  sessions  Session[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Profile {
+  id             String          @id @default(cuid())
+  userId         String          @unique
+  role           String?
+  location       String?
+  linkedin       String?
+  summary        String?
+  rawCvText      String?
+  cvHtml         String?  // HTML version of uploaded CV for display
+  cvRaw          String?  // Base64 encoded raw file for docx-preview
+  cvFileName     String?
+  score          Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  experiences    Experience[]
+  education      Education[]
+  skills         Skill[]
+  projects       Project[]
+  certifications Certification[]
+}
+
+model Experience {
+  id        String   @id @default(cuid())
+  profileId String
+  role      String
+  company   String
+  location  String?
+  period    String
+  bullets   String[]
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+}
+
+model Education {
+  id        String   @id @default(cuid())
+  profileId String
+  degree    String
+  institute String
+  period    String
+  score     String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+}
+
+model Skill {
+  id        String   @id @default(cuid())
+  profileId String
+  category  String
+  name      String
+  createdAt DateTime @default(now())
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, category, name])
+}
+
+model Project {
+  id        String   @id @default(cuid())
+  profileId String
+  name      String
+  desc      String?
+  impact    String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+}
+
+model Certification {
+  id        String   @id @default(cuid())
+  profileId String
+  name      String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+}
