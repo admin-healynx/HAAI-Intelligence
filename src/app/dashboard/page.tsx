@@ -644,17 +644,25 @@ const InputField = ({ label, type = "text", value, onChange, placeholder, prefix
 );
 const EditableText = ({ value, onChange, multiline = false, style = {}, placeholder, T }) => {
   const [local, setLocal] = useState(value);
+  const taRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => setLocal(value), [value]);
+  useEffect(() => {
+    if (multiline && taRef.current) {
+      taRef.current.style.height = "auto";
+      taRef.current.style.height = taRef.current.scrollHeight + "px";
+    }
+  }, [local, multiline]);
   const base = { background: "transparent", border: "none", borderBottom: "1.5px solid #6C63FF", outline: "none", color: T.text, width: "100%", resize: "none", padding: "2px 0", fontFamily: "'DM Sans',sans-serif", ...style };
   if (multiline) {
     return (
       <textarea
+        ref={taRef}
         value={local}
         onChange={e => { setLocal(e.target.value); onChange(e.target.value); }}
-        onKeyDown={e => { if (e.key === "Enter") { e.stopPropagation(); } }}
-        style={{ ...base, minHeight: 60, lineHeight: 1.7, overflowY: "auto" }}
+        onKeyDown={e => { if (e.key === "Enter") e.stopPropagation(); }}
+        style={{ ...base, lineHeight: 1.75, overflow: "hidden", minHeight: 36, display: "block" }}
         placeholder={placeholder}
-        rows={Math.max(3, (local || "").split("\n").length + 1)}
+        rows={1}
       />
     );
   }
@@ -2531,7 +2539,7 @@ const CareerProfileScreen = ({ T, cvData }) => {
   const certs = (cvData?.certifications || []).slice(0,5).join(", ");
   const allProjects = cvData?.projects || [];
   const exp = (cvData?.experience || []).slice(0,3);
-  const summary = cvData?.summary?.slice(0,400) || "";
+  const summary = cvData?.summary || "";
   const cvCtx = `Name: ${name}\nRole: ${role}\nSkills: ${skills}\nCerts: ${certs}\nProjects: ${allProjects.map(p=>p.name).join(", ")}\nExperience: ${exp.map(e=>`${e.role} at ${e.company}`).join(", ")}\nSummary: ${summary}`;
 
   const ai = async (prompt, tokens=1200) => {
@@ -2847,7 +2855,7 @@ const InterviewPrepScreen = ({ T, cvData, cachedRoles, setCachedRoles, cachedRol
   const skills = Object.values(cvData?.skills || {}).flat().slice(0,20).join(", ");
   const certs = (cvData?.certifications || []).slice(0,5).join(", ");
   const exp = (cvData?.experience || []).slice(0,3);
-  const summary = cvData?.summary?.slice(0,400) || "";
+  const summary = cvData?.summary || "";
   const cvCtx = `Name: ${name}\nRole: ${role}\nSkills: ${skills}\nCerts: ${certs}\nExperience: ${exp.map(e=>`${e.role} at ${e.company}`).join(", ")}\nSummary: ${summary}`;
 
   const ai = async (prompt, tokens=1200) => {
@@ -4506,20 +4514,80 @@ const ProfileScreen = ({ user, selectedTemplate, onNavTemplates, cvData, setCvDa
   const [showSkillPicker, setShowSkillPicker] = useState(false);
   const [aiLoading, setAiLoading] = useState({});
 
-  const AI_ENH = {
-    summary: "Dynamic Business Analyst & Product Manager with 3+ years driving fintech product strategy at scale. Led B2B lending platform growth for 500+ MSME clients, delivering 38% disbursement uplift through data-driven roadmaps and agile sprint leadership. Expert in translating complex business requirements into measurable technical solutions.",
-    exp0: ["Spearheaded end-to-end product lifecycle for a high-growth B2B lending platform, scaling to 500+ MSME clients and driving 38% increase in loan disbursement volume", "Architected and prioritised 120+ user story product backlog across 6 agile sprints in JIRA, achieving 100% on-time delivery", "Designed Power BI dashboards tracking 15+ KPIs, cutting executive reporting time by 60% and enabling real-time C-suite decisions", "Orchestrated cross-functional delivery across engineering, design, and compliance for 4 major releases"],
-    proj0: "Improved MSME loan approval accuracy by 22% and reduced portfolio default rate by 15%, saving an estimated Rs 4.2Cr in expected credit losses annually",
+  const buildProfileCtx = () => {
+    const allExp = (cvData.experience || []).map(e =>
+      `${e.role} at ${e.company} (${e.period}):\n${(e.bullets || []).map(b => `  - ${b}`).join("\n")}`
+    ).join("\n\n");
+    const allProjs = (cvData.projects || []).map(p =>
+      `${p.name}: ${p.desc || ""} | Impact: ${p.impact || ""}`
+    ).join("\n");
+    return `Name: ${cvData.name || ""}
+Role: ${cvData.role || ""}
+Location: ${cvData.location || ""}
+Summary: ${cvData.summary || ""}
+Skills: ${Object.values(cvData.skills || {}).flat().join(", ")}
+Experience:
+${allExp}
+Projects:
+${allProjs}
+Education: ${(cvData.education || []).map(e => `${e.degree} from ${e.institute} (${e.period})`).join("; ")}
+Certifications: ${(cvData.certifications || []).join(", ")}`;
   };
 
-  const triggerAI = key => {
+  const callAI = async (prompt, maxTokens = 800) => {
+    const r = await fetch("/api/ai-prompt", {
+      method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, maxTokens }),
+    });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    return d.text || "";
+  };
+
+  const triggerAI = async key => {
     setAiLoading(l => ({ ...l, [key]: true }));
-    setTimeout(() => {
+    try {
+      const ctx = buildProfileCtx();
+      if (key === "summary") {
+        const text = await callAI(
+          `Rewrite this professional summary to be powerful, ATS-optimised, and interview-ready. Use strong action verbs. Include specific technologies, metrics, and impact from the experience section. Write 4-6 sentences. Return only the rewritten summary, no labels or preamble.\n\nFull profile:\n${ctx}`,
+          700
+        );
+        setDraft(d => ({ ...d, summary: text }));
+        setEditMode(m => ({ ...m, summary: true }));
+      } else if (key === "exp0") {
+        const exp = (cvData.experience || [])[0];
+        if (!exp) return;
+        const text = await callAI(
+          `Rewrite these CV bullet points for ${exp.role} at ${exp.company}. Use strong action verbs (Led, Architected, Drove, Delivered, Spearheaded, Designed). Quantify impact with numbers and percentages wherever possible from the context. Make each bullet compelling and ATS-friendly. Return ONLY a plain list, one bullet per line, no numbering, no JSON.\n\nCurrent bullets:\n${(exp.bullets || []).join("\n")}\n\nFull profile context:\n${ctx}`,
+          900
+        );
+        const bullets = text
+          .split("\n")
+          .map(l => l.replace(/^[-•*▸›]\s*/, "").trim())
+          .filter(l => l.length > 10);
+        const e = JSON.parse(JSON.stringify(cvData.experience));
+        e[0].bullets = bullets;
+        setDraft(d => ({ ...d, experience: e }));
+        setEditMode(m => ({ ...m, experience: true }));
+      } else if (key.startsWith("proj_ai_")) {
+        const idx = parseInt(key.replace("proj_ai_", ""), 10);
+        const proj = (cvData.projects || [])[idx];
+        if (!proj) return;
+        const text = await callAI(
+          `Write a compelling 1-2 sentence impact statement for this project that highlights quantifiable results, key technologies, and business value delivered. Be specific and punchy. Return only the impact statement text.\n\nProject: ${proj.name}\nDescription: ${proj.desc || ""}\nCurrent impact: ${proj.impact || ""}\n\nFull profile context:\n${ctx}`,
+          300
+        );
+        const eKey = `proj_${idx}`;
+        setDraft(d => ({ ...d, [eKey]: { ...(d[eKey] as any || proj), impact: text } }));
+        setEditMode(m => ({ ...m, [eKey]: true }));
+      }
+    } catch (e) {
+      console.error("[AI Enhance]", e);
+    } finally {
       setAiLoading(l => ({ ...l, [key]: false }));
-      if (key === "summary") { setDraft(d => ({ ...d, summary: AI_ENH.summary })); setEditMode(m => ({ ...m, summary: true })); }
-      else if (key === "exp0") { const e = JSON.parse(JSON.stringify(cvData.experience)); e[0].bullets = AI_ENH.exp0; setDraft(d => ({ ...d, experience: e })); setEditMode(m => ({ ...m, experience: true })); }
-      else if (key === "proj") { const p = JSON.parse(JSON.stringify(cvData.projects)); p[0].impact = AI_ENH.proj0; setDraft(d => ({ ...d, projects: p })); setEditMode(m => ({ ...m, projects: true })); }
-    }, 1800);
+    }
   };
   const startEdit = (s, v) => { setDraft(d => ({ ...d, [s]: JSON.parse(JSON.stringify(v)) })); setEditMode(m => ({ ...m, [s]: true })); };
   const cancelEdit = s => { setEditMode(m => ({ ...m, [s]: false })); setDraft(d => { const n = { ...d }; delete n[s]; return n; }); };
@@ -4554,7 +4622,7 @@ const ProfileScreen = ({ user, selectedTemplate, onNavTemplates, cvData, setCvDa
   const isEmpty = !data.name && !data.summary && (!data.experience || data.experience.length === 0);
 
   return (
-    <div style={{ flex: 1, overflow: "auto", padding: "24px 32px" }}>
+    <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "24px 32px" }}>
       {isEmpty && onUploadCV && (
         <div onClick={onUploadCV} style={{ marginBottom: 20, border: "2px dashed rgba(108,99,255,0.35)", background: "rgba(108,99,255,0.05)", borderRadius: 18, padding: "20px 24px", display: "flex", alignItems: "center", gap: 16, cursor: "pointer", transition: "all .2s" }}
           onMouseEnter={e => e.currentTarget.style.borderColor = "rgba(108,99,255,0.7)"}
@@ -4631,7 +4699,7 @@ const ProfileScreen = ({ user, selectedTemplate, onNavTemplates, cvData, setCvDa
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
         {/* Summary */}
-        <div className="card-hover fade-up-1" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20 }}>
+        <div className="card-hover fade-up-1" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20, gridColumn: "1 / -1" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
             <div style={{ width: 28, height: 28, borderRadius: 8, background: T.accentSoft, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon name="sparkles" size={14} color="#6C63FF" /></div>
             <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Summary</span>
@@ -4641,38 +4709,16 @@ const ProfileScreen = ({ user, selectedTemplate, onNavTemplates, cvData, setCvDa
           {aiLoading.summary && <div className="ai-shimmer" style={{ height: 80, marginBottom: 10 }} />}
           {editMode.summary ? (
             <>
-              <EditableText value={draft.summary || cvData.summary} onChange={v => setDraft(d => ({ ...d, summary: v }))} multiline style={{ fontSize: 13, color: T.text, lineHeight: 1.7, width: "100%" }} placeholder="Professional summary..." T={T} />
+              <EditableText value={draft.summary || cvData.summary} onChange={v => setDraft(d => ({ ...d, summary: v }))} multiline style={{ fontSize: 14, color: T.text, lineHeight: 1.8, width: "100%" }} placeholder="Professional summary..." T={T} />
               <EditBar s="summary" label="Summary" previewFn={() => draft.summary || cvData.summary} applyFn={() => setCvData(d => ({ ...d, summary: draft.summary }))} />
             </>
           ) : (
             <>
-              <div style={{ fontSize: 13, color: T.textMuted, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>
+              <div style={{ fontSize: 14, color: T.textMuted, lineHeight: 1.85, whiteSpace: "pre-wrap" }}>
                 {cvData.summary}
               </div>
             </>
           )}
-        </div>
-
-        {/* Skills */}
-        <div className="card-hover fade-up-1" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-            <div style={{ width: 28, height: 28, borderRadius: 8, background: T.accentSoft, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon name="zap" size={14} color="#6C63FF" /></div>
-            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Skills</span>
-            <Badge color={T.green}>{Object.values(cvData.skills).flat().length} skills</Badge>
-            <button onClick={() => setShowSkillPicker(true)} style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textMuted, fontSize: 11, fontWeight: 500, cursor: "pointer", fontFamily: "'DM Sans',sans-serif", transition: "all 0.15s" }}
-              onMouseEnter={e => { e.currentTarget.style.borderColor = ac; e.currentTarget.style.color = ac; }}
-              onMouseLeave={e => { e.currentTarget.style.borderColor = T.border; e.currentTarget.style.color = T.textMuted; }}>
-              <Icon name="edit" size={11} color="inherit" /> Edit Skills
-            </button>
-          </div>
-          {Object.entries(cvData.skills).map(([cat, items]) => (
-            <div key={cat} style={{ marginBottom: 10 }}>
-              <div style={{ fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 5 }}>{cat}</div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                {items.map(s => <span key={s} style={{ padding: "3px 9px", borderRadius: 5, background: T.surfaceHigh, fontSize: 11, border: `1px solid ${T.border}`, color: T.text }}>{s}</span>)}
-              </div>
-            </div>
-          ))}
         </div>
 
         {/* Experience */}
@@ -4733,36 +4779,26 @@ const ProfileScreen = ({ user, selectedTemplate, onNavTemplates, cvData, setCvDa
           {editMode.experience && <EditBar s="experience" label="Experience" previewFn={() => (draft.experience || cvData.experience).map(e => e.role + " @ " + e.company + " (" + e.period + ")\n" + e.bullets.map(b => "  - " + b).join("\n")).join("\n\n")} applyFn={() => setCvData(d => ({ ...d, experience: draft.experience || d.experience }))} />}
         </div>
 
-        {/* Projects */}
+        {/* Skills */}
         <div className="card-hover fade-up-3" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-            <div style={{ width: 28, height: 28, borderRadius: 8, background: T.accentSoft, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon name="layers" size={14} color="#6C63FF" /></div>
-            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Projects</span>
-            <Badge color={ac}>{cvData.projects.length}</Badge>
-            {!editMode.projects && <><EditBtn s="projects" v={cvData.projects} /><AIBtn aiKey="proj" label="AI Enhance Impact" /></>}
+            <div style={{ width: 28, height: 28, borderRadius: 8, background: T.accentSoft, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon name="zap" size={14} color="#6C63FF" /></div>
+            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Skills</span>
+            <Badge color={T.green}>{Object.values(cvData.skills).flat().length} skills</Badge>
+            <button onClick={() => setShowSkillPicker(true)} style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textMuted, fontSize: 11, fontWeight: 500, cursor: "pointer", fontFamily: "'DM Sans',sans-serif", transition: "all 0.15s" }}
+              onMouseEnter={e => { e.currentTarget.style.borderColor = ac; e.currentTarget.style.color = ac; }}
+              onMouseLeave={e => { e.currentTarget.style.borderColor = T.border; e.currentTarget.style.color = T.textMuted; }}>
+              <Icon name="edit" size={11} color="inherit" /> Edit Skills
+            </button>
           </div>
-          {aiLoading.proj && <div className="ai-shimmer" style={{ height: 50, marginBottom: 10 }} />}
-          {cvData.projects.map((p, i) => (
-            <div key={i} style={{ paddingLeft: 10, borderLeft: `2px solid ${ac}`, marginBottom: 14 }}>
-              {editMode.projects ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                  <EditableText value={draft.projects ? (draft.projects[i] ? draft.projects[i].name : p.name) : p.name} onChange={v => setDraft(d => { const pr = JSON.parse(JSON.stringify(d.projects || cvData.projects)); pr[i].name = v; return { ...d, projects: pr }; })} style={{ fontSize: 13, fontWeight: 700, color: T.text }} placeholder="Project name" T={T} />
-                  <EditableText value={draft.projects ? (draft.projects[i] ? draft.projects[i].desc : p.desc) : p.desc} onChange={v => setDraft(d => { const pr = JSON.parse(JSON.stringify(d.projects || cvData.projects)); pr[i].desc = v; return { ...d, projects: pr }; })} multiline style={{ fontSize: 11, color: T.textMuted }} placeholder="Description" T={T} />
-                  <EditableText value={draft.projects ? (draft.projects[i] ? draft.projects[i].impact : p.impact) : p.impact} onChange={v => setDraft(d => { const pr = JSON.parse(JSON.stringify(d.projects || cvData.projects)); pr[i].impact = v; return { ...d, projects: pr }; })} style={{ fontSize: 11, color: ac, fontWeight: 600 }} placeholder="Impact" T={T} />
-                </div>
-              ) : (
-                <>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>{p.name}</div>
-                  <div style={{ fontSize: 11, color: T.textMuted, marginTop: 2, lineHeight: 1.5 }}>{p.desc}</div>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 6, marginTop: 6, padding: "5px 8px", background: `${ac}10`, borderRadius: 6 }}>
-                    <span style={{ color: ac, fontSize: 12, flexShrink: 0, marginTop: 1 }}>▸</span>
-                    <span style={{ fontSize: 11, color: ac, fontWeight: 600, lineHeight: 1.4 }}>{p.impact}</span>
-                  </div>
-                </>
-              )}
+          {Object.entries(cvData.skills).map(([cat, items]) => (
+            <div key={cat} style={{ marginBottom: 10 }}>
+              <div style={{ fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 5 }}>{cat}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                {items.map(s => <span key={s} style={{ padding: "3px 9px", borderRadius: 5, background: T.surfaceHigh, fontSize: 11, border: `1px solid ${T.border}`, color: T.text }}>{s}</span>)}
+              </div>
             </div>
           ))}
-          {editMode.projects && <EditBar s="projects" label="Projects" previewFn={() => (draft.projects || cvData.projects).map(p => p.name + "\n" + p.desc + "\nImpact: " + p.impact).join("\n\n")} applyFn={() => setCvData(d => ({ ...d, projects: draft.projects || d.projects }))} />}
         </div>
 
         {/* Education */}
@@ -4799,6 +4835,88 @@ const ProfileScreen = ({ user, selectedTemplate, onNavTemplates, cvData, setCvDa
             </div>
           ))}
           {editMode.education && <EditBar s="education" label="Education" previewFn={() => (draft.education || cvData.education).map(e => e.degree + "\n" + e.institute + "\n" + e.period + " · " + e.score).join("\n\n")} applyFn={() => setCvData(d => ({ ...d, education: draft.education || d.education }))} />}
+        </div>
+
+        {/* Projects */}
+        <div className="card-hover fade-up-3" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20, gridColumn: "1 / -1" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+            <div style={{ width: 28, height: 28, borderRadius: 8, background: T.accentSoft, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon name="layers" size={14} color="#6C63FF" /></div>
+            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Projects</span>
+            <Badge color={ac}>{cvData.projects.length}</Badge>
+          </div>
+          {aiLoading.proj && <div className="ai-shimmer" style={{ height: 50, marginBottom: 10 }} />}
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            {cvData.projects.map((p, i) => {
+              const eKey = `proj_${i}`;
+              const isEditing = !!editMode[eKey];
+              const dp = (draft[eKey] as any) || p;
+              return (
+                <div key={i} style={{ paddingLeft: 16, borderLeft: `3px solid ${ac}`, paddingTop: 14, paddingBottom: 14, borderBottom: i < cvData.projects.length - 1 ? `1px solid ${T.border}` : "none" }}>
+                  {isEditing ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      <EditableText value={dp.name} onChange={v => setDraft(d => ({ ...d, [eKey]: { ...(d[eKey] as any || p), name: v } }))} multiline style={{ fontSize: 15, fontWeight: 700, color: T.text }} placeholder="Project name" T={T} />
+                      <EditableText value={dp.desc} onChange={v => setDraft(d => ({ ...d, [eKey]: { ...(d[eKey] as any || p), desc: v } }))} multiline style={{ fontSize: 13, color: T.textMuted, lineHeight: 1.75 }} placeholder="Description" T={T} />
+                      <EditableText value={dp.impact} onChange={v => setDraft(d => ({ ...d, [eKey]: { ...(d[eKey] as any || p), impact: v } }))} multiline style={{ fontSize: 13, color: ac, fontWeight: 600 }} placeholder="Impact / Result" T={T} />
+                      <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                        <button onClick={() => { setCvData(d => { const pr = JSON.parse(JSON.stringify(d.projects)); pr[i] = dp; return { ...d, projects: pr }; }); cancelEdit(eKey); }} className="btn-primary" style={{ padding: "5px 14px", fontSize: 12, display: "flex", alignItems: "center", gap: 5 }}>
+                          <Icon name="check" size={12} color="white" /> Save
+                        </button>
+                        <button onClick={() => cancelEdit(eKey)} className="btn-ghost" style={{ padding: "5px 12px", fontSize: 12, color: T.textMuted }}>Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                        <div style={{ fontSize: 15, fontWeight: 700, color: T.text, lineHeight: 1.4 }}>{p.name}</div>
+                        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                          {aiLoading[`proj_ai_${i}`]
+                            ? <span style={{ fontSize: 11, color: "#6C63FF", display: "flex", alignItems: "center", gap: 5 }}><div style={{ width: 10, height: 10, borderRadius: "50%", border: "2px solid #6C63FF", borderTopColor: "transparent", animation: "spin 0.8s linear infinite" }} /> Enhancing...</span>
+                            : <button onClick={() => triggerAI(`proj_ai_${i}`)} style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 10px", borderRadius: 7, border: "1px solid rgba(108,99,255,0.4)", background: "rgba(108,99,255,0.08)", color: "#6C63FF", fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}><Icon name="sparkles" size={11} color="#6C63FF" /> AI Enhance</button>
+                          }
+                          <EditBtn s={eKey} v={p} label="Edit" />
+                        </div>
+                      </div>
+                      {p.desc && (() => {
+                        const raw = p.desc.trim();
+                        const bullets = raw.includes("\n")
+                          ? raw.split("\n").map(l => l.trim()).filter(Boolean)
+                          : raw.split(/(?<=\.)\s+(?=[A-Z])/).map(s => s.trim()).filter(Boolean);
+                        return (
+                          <ul style={{ margin: "8px 0 0 0", paddingLeft: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 5 }}>
+                            {bullets.map((b, bi) => (
+                              <li key={bi} style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                                <span style={{ color: ac, fontSize: 13, flexShrink: 0, marginTop: 2, fontWeight: 700 }}>›</span>
+                                <span style={{ fontSize: 13, color: T.textMuted, lineHeight: 1.7 }}>{b.replace(/\.$/, "")}.</span>
+                              </li>
+                            ))}
+                          </ul>
+                        );
+                      })()}
+                      {p.impact && (() => {
+                        const raw = p.impact.trim();
+                        const bullets = raw.includes("\n")
+                          ? raw.split("\n").map(l => l.replace(/^[-•*▸›]\s*/, "").trim()).filter(Boolean)
+                          : raw.split(/(?<=\.)\s+(?=[A-Z])/).map(s => s.trim()).filter(Boolean);
+                        return (
+                          <div style={{ marginTop: 10, padding: "10px 12px", background: `${ac}10`, borderRadius: 8 }}>
+                            <div style={{ fontSize: 11, fontWeight: 700, color: ac, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 7 }}>Responsibilities</div>
+                            <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 5 }}>
+                              {bullets.map((b, bi) => (
+                                <li key={bi} style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                                  <span style={{ color: ac, fontSize: 13, flexShrink: 0, marginTop: 2, fontWeight: 700 }}>›</span>
+                                  <span style={{ fontSize: 13, color: ac, fontWeight: 500, lineHeight: 1.65 }}>{b.replace(/\.$/, "")}.</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Certifications */}
