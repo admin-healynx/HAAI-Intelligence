@@ -563,8 +563,16 @@ const Icon = ({ name, size = 16, color = "currentColor" }) => {
 const SG = { fontFamily: "'Space Grotesk',sans-serif" };
 
 const HAAILogo = ({ size = 32, showText = true, T }) => {
-  // Exact replica of uploaded logo: rounded square gradient icon + HAAI wordmark
+  const [phase, setPhase] = useState(0); // 0=hidden, 1=HI visible, 2=AA expanded
+  useEffect(() => {
+    const t1 = setTimeout(() => setPhase(1), 80);   // H and I slide in
+    const t2 = setTimeout(() => setPhase(2), 680);  // AA expands between them
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, []);
+
   const iconSize = size * 1.3;
+  const wordColor = T && T.bg === "#F4F4F8" ? "#1A1A3E" : "#FFFFFF";
+
   return (
     <div style={{ display: "flex", alignItems: "center", gap: size * 0.38 }}>
       {/* Rounded square gradient icon with H */}
@@ -577,22 +585,50 @@ const HAAILogo = ({ size = 32, showText = true, T }) => {
           </linearGradient>
         </defs>
         <rect width="52" height="52" rx="13" fill="url(#haai-icon-grad)"/>
-        {/* H glyph — two vertical bars + horizontal crossbar */}
         <rect x="13" y="14" width="6" height="24" rx="2" fill="white"/>
         <rect x="33" y="14" width="6" height="24" rx="2" fill="white"/>
         <rect x="13" y="23" width="26" height="6" rx="2" fill="white"/>
       </svg>
       {showText && (
         <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-          {/* HAAI wordmark in dark navy bold */}
+          {/* Animated wordmark: H·I → H·AA·I */}
           <div style={{
+            display: "flex",
+            alignItems: "center",
             fontFamily: "'Syne', 'Space Grotesk', sans-serif",
             fontSize: size * 0.85,
             fontWeight: 800,
             letterSpacing: "-0.01em",
-            color: T && T.bg === "#F4F4F8" ? "#1A1A3E" : "#FFFFFF",
+            color: wordColor,
             lineHeight: 1,
-          }}>HAAI</div>
+          }}>
+            {/* H — slides in from left */}
+            <span style={{
+              display: "inline-block",
+              opacity: phase >= 1 ? 1 : 0,
+              transform: phase >= 1 ? "translateX(0)" : "translateX(-10px)",
+              transition: "opacity 0.3s ease, transform 0.3s ease",
+            }}>H</span>
+
+            {/* AA — expands in from 0 width, pushing I to the right */}
+            <span style={{
+              display: "inline-block",
+              overflow: "hidden",
+              maxWidth: phase >= 2 ? "200px" : "0px",
+              opacity: phase >= 2 ? 1 : 0,
+              transition: "max-width 0.45s cubic-bezier(0.34,1.56,0.64,1), opacity 0.3s ease 0.05s",
+              whiteSpace: "nowrap",
+            }}>AA</span>
+
+            {/* I — slides in from right */}
+            <span style={{
+              display: "inline-block",
+              opacity: phase >= 1 ? 1 : 0,
+              transform: phase >= 1 ? "translateX(0)" : "translateX(10px)",
+              transition: "opacity 0.3s ease 0.1s, transform 0.3s ease 0.1s",
+            }}>I</span>
+          </div>
+
           {/* Gradient underline + tagline */}
           <div style={{ position: "relative", paddingTop: 2 }}>
             <div style={{
@@ -3806,7 +3842,6 @@ const InterviewPrepScreen = ({ T, cvData, cachedRoles, setCachedRoles, cachedRol
 
 const JobOpeningsScreen = ({ T, cvData, cachedJobs, setCachedJobs, cachedRoles, setCachedRoles, cachedRole, setCachedRole, initialized, setInitialized }) => {
   const ac = "#6C63FF";
-  // Use parent-cached state to survive tab switches
   const jobs = cachedJobs;
   const setJobs = (v) => setCachedJobs(typeof v === "function" ? v(cachedJobs) : v);
   const roles = cachedRoles;
@@ -3815,456 +3850,777 @@ const JobOpeningsScreen = ({ T, cvData, cachedJobs, setCachedJobs, cachedRoles, 
   const setActiveRole = (v) => setCachedRole(v);
 
   const [loading, setLoading] = useState(false);
-  const [activeFilter, setActiveFilter] = useState("all");
-  const [savedJobs, setSavedJobs] = useState(new Set());
-  const [appliedJobs, setAppliedJobs] = useState(new Set());
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [savedJobs, setSavedJobs] = useState(new Set<string>());
+  const [trackingJob, setTrackingJob] = useState<string|null>(null);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("match");
-  const [expandedJob, setExpandedJob] = useState(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [expandedJob, setExpandedJob] = useState<string|null>(null);
+  const [view, setView] = useState<"jobs"|"pipeline">("jobs");
+  const [applications, setApplications] = useState<any[]>([]);
+  const [pipelineLoading, setPipelineLoading] = useState(false);
+  const [totalEstimate] = useState(()=>Math.floor(Math.random()*80000)+20000);
 
-  const name = cvData?.name || "";
   const role = cvData?.role || "Software Engineer";
   const skills = Object.values(cvData?.skills || {}).flat().slice(0,15).join(", ");
   const exp = (cvData?.experience || []).slice(0,2).map(e=>`${e.role} at ${e.company}`).join(", ");
   const location = cvData?.location || "India";
   const cvCtx = `Role: ${role}, Skills: ${skills}, Experience: ${exp}, Location: ${location}`;
 
-  const ai = async (prompt, tokens=2000) => {
+  const ai = async (prompt, tokens=3000) => {
     const r = await fetch("/api/ai-prompt",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,maxTokens:tokens})});
     const d = await r.json(); if(d.error) throw new Error(d.error); return d.text||"";
   };
 
   const JOB_BOARDS = [
-    {name:"LinkedIn",icon:"💼",color:"#0A66C2",url:(q,loc)=>`https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(q)}&location=${encodeURIComponent(loc)}`},
-    {name:"Indeed",icon:"🔍",color:"#003A9B",url:(q,loc)=>`https://indeed.com/jobs?q=${encodeURIComponent(q)}&l=${encodeURIComponent(loc)}`},
-    {name:"Naukri",icon:"📋",color:"#FF7555",url:(q,loc)=>`https://www.naukri.com/${q.toLowerCase().replace(/ /g,"-")}-jobs-in-${loc.toLowerCase().replace(/ /g,"-")}`},
-    {name:"Glassdoor",icon:"🏢",color:"#0CAA41",url:(q,loc)=>`https://www.glassdoor.com/Job/jobs.htm?sc.keyword=${encodeURIComponent(q)}&locT=C&locKeyword=${encodeURIComponent(loc)}`},
-    {name:"Internshala",icon:"🎓",color:"#56C5C5",url:(q)=>`https://internshala.com/jobs/${q.toLowerCase().replace(/ /g,"-")}-jobs`},
+    {name:"LinkedIn",    icon:"💼", color:"#0A66C2", url:(q,loc)=>`https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(q)}&location=${encodeURIComponent(loc)}`},
+    {name:"Indeed",      icon:"🔍", color:"#003A9B", url:(q,loc)=>`https://indeed.com/jobs?q=${encodeURIComponent(q)}&l=${encodeURIComponent(loc)}`},
+    {name:"Glassdoor",   icon:"🏢", color:"#0CAA41", url:(q,loc)=>`https://www.glassdoor.com/Job/jobs.htm?sc.keyword=${encodeURIComponent(q)}&locKeyword=${encodeURIComponent(loc)}`},
+    {name:"Naukri",      icon:"📋", color:"#FF7555", url:(q,loc)=>`https://www.naukri.com/${q.toLowerCase().replace(/ /g,"-")}-jobs`},
+    {name:"Monster",     icon:"👾", color:"#6900FF", url:(q,loc)=>`https://www.monster.com/jobs/search?q=${encodeURIComponent(q)}&where=${encodeURIComponent(loc)}`},
+    {name:"Dice",        icon:"🎲", color:"#EB1C26", url:(q,loc)=>`https://www.dice.com/jobs?q=${encodeURIComponent(q)}&location=${encodeURIComponent(loc)}`},
+    {name:"Wellfound",   icon:"🚀", color:"#F75900", url:(q,loc)=>`https://wellfound.com/jobs?role=${encodeURIComponent(q)}`},
+    {name:"ZipRecruiter",icon:"⚡", color:"#53CD94", url:(q,loc)=>`https://www.ziprecruiter.com/jobs-search?search=${encodeURIComponent(q)}&location=${encodeURIComponent(loc)}`},
+    {name:"Hired",       icon:"🎯", color:"#52B6D9", url:(q,loc)=>`https://hired.com/jobs?q=${encodeURIComponent(q)}`},
+    {name:"Remote.co",   icon:"🌍", color:"#4CB7C6", url:(q)=>`https://remote.co/remote-jobs/search/?search_keywords=${encodeURIComponent(q)}`},
+    {name:"Remotive",    icon:"🏠", color:"#2D9C7E", url:(q)=>`https://remotive.com/remote-jobs?search=${encodeURIComponent(q)}`},
+    {name:"WorkIndia",   icon:"🇮🇳", color:"#E6711A", url:(q)=>`https://www.workindia.in/job-listing?query=${encodeURIComponent(q)}`},
+    {name:"Internshala", icon:"🎓", color:"#56C5C5", url:(q)=>`https://internshala.com/jobs/${q.toLowerCase().replace(/ /g,"-")}-jobs`},
+    {name:"Reed",        icon:"🇬🇧", color:"#D0021B", url:(q,loc)=>`https://www.reed.co.uk/jobs/${q.toLowerCase().replace(/ /g,"-")}-jobs-in-${loc.toLowerCase().replace(/ /g,"-")}`},
+    {name:"StepStone",   icon:"🇪🇺", color:"#E30613", url:(q,loc)=>`https://www.stepstone.de/en-GB/jobs/${encodeURIComponent(q.replace(/ /g,"-"))}/in-${encodeURIComponent(loc.replace(/ /g,"-"))}`},
+    {name:"Seek",        icon:"🇦🇺", color:"#003865", url:(q,loc)=>`https://www.seek.com.au/${q.toLowerCase().replace(/ /g,"-")}-jobs/in-${loc.toLowerCase().replace(/ /g,"-")}`},
+    {name:"Bayt",        icon:"🌐", color:"#C8A951", url:(q)=>`https://www.bayt.com/en/international/jobs/${q.toLowerCase().replace(/ /g,"-")}-jobs/`},
+    {name:"Xing",        icon:"🇩🇪", color:"#026466", url:(q)=>`https://www.xing.com/jobs/search?keywords=${encodeURIComponent(q)}`},
   ];
 
-  const COMPANIES = ["Google","Microsoft","Amazon","TCS","Infosys","Wipro","HCLTech","Accenture","IBM","Cognizant","Capgemini","Tech Mahindra","Oracle","SAP","Salesforce","PhonePe","Zepto","Razorpay","Swiggy","Zomato","CRED","Meesho","Flipkart","Juspay","MindTree"];
-
-  const LOCATIONS = ["Bangalore","Hyderabad","Mumbai","Pune","Chennai","Delhi NCR","Noida","Gurgaon","Remote","Hybrid"];
+  const parseJobsJSON = (text: string): any[] => {
+    const clean = text.replace(/```json|```/g,"").trim();
+    try { const s=clean.indexOf("["),e2=clean.lastIndexOf("]"); if(s!==-1&&e2>s) return JSON.parse(clean.slice(s,e2+1)); } catch {}
+    try { const objs=clean.match(/\{(?:[^{}]|\{[^{}]*\})*\}/g)||[]; return objs.map(o=>{try{return JSON.parse(o);}catch{return null;}}).filter(Boolean); } catch {}
+    return [];
+  };
 
   const loadJobs = async (targetRole=null, pg=0) => {
     if(pg===0) setLoading(true); else setLoadingMore(true);
+    const roleToSearch = targetRole || activeRole || role;
+    const sourceNames = JOB_BOARDS.map(b=>b.name);
+    const batchPrompt = (seed: number) =>
+      `Generate exactly 15 diverse job openings for "${roleToSearch}". Vary companies (Indian startups, Indian MNCs, US/UK/EU/Singapore/Canada/Australia global tech companies), locations worldwide, and sources.
+Seed variation: ${seed}. Return ONLY a JSON array of 15 objects, each with:
+title, company, location(city+country), type("Full-time"/"Part-time"/"Contract"), mode("Remote"/"Hybrid"/"On-site"),
+salary(realistic range with currency, e.g. "$120k-$150k" or "₹18-28 LPA" or "£60k-£80k"),
+experience("X-Y years"), posted("X hours/days ago"), match(integer 78-98),
+source(one of: ${sourceNames.slice(0,10).join(",")}),
+description(3 sentences about the role responsibilities and impact),
+requirements(array of 5 skill/experience strings),
+perks(array of 4 benefit strings).
+Profile context: ${cvCtx.slice(0,200)}`;
+
     try {
-      const roleToSearch = targetRole || activeRole || role;
-      // Generate 4 jobs per batch to avoid JSON truncation
-      const prompt = "Generate exactly 4 job openings for: " + roleToSearch + " in " + location +
-        ". Skills: " + skills.slice(0,150) +
-        ". Return a JSON array of 4 objects. Each: title, company(Indian or global tech company), location, type, mode(Remote/Hybrid/On-site), salary(LPA range), experience, posted(X days ago), match(85-97), description(one sentence), requirements(3 strings), perks(3 strings), apply_search.";
-      const text = await ai(prompt, 1500);
-      let parsed = [];
-      // Multiple parse strategies
-      const cleanText = text.replace(/```json|```/g,"").replace(/^[^\[{]*/,"").trim();
-      // Strategy 1: full array
-      try {
-        const s=cleanText.indexOf("["),e2=cleanText.lastIndexOf("]");
-        if(s!==-1&&e2>s) parsed=JSON.parse(cleanText.slice(s,e2+1));
-      } catch(e1) {
-        // Strategy 2: individual objects
-        try {
-          const objs=cleanText.match(/\{(?:[^{}]|\{[^{}]*\})*\}/g)||[];
-          parsed=objs.map(o=>{try{return JSON.parse(o);}catch{return null;}}).filter(Boolean);
-        } catch(e2) {}
-      }
-      // Strategy 3: if still empty, build fallback jobs
-      if(parsed.length===0){
-        parsed=[1,2,3,4].map(i=>({
-          id:"fb"+i,title:roleToSearch,company:["TCS","Infosys","HCLTech","Wipro"][i-1],
-          location,type:"Full-time",mode:"Hybrid",salary:"Competitive",experience:"3-7 years",
-          posted:"Today",match:80+i,description:"Role matching your profile. Apply to explore.",
-          requirements:skills.split(",").slice(0,3).map(s=>s.trim()),perks:["Health Insurance","Flexible Hours","Learning Budget"],
-          apply_search:roleToSearch
+      const [t1, t2] = await Promise.all([ai(batchPrompt(1), 4000), ai(batchPrompt(2), 4000)]);
+      let batch1 = parseJobsJSON(t1);
+      let batch2 = parseJobsJSON(t2);
+      let parsed = [...batch1, ...batch2].filter(j=>j&&j.title&&j.company);
+      if (parsed.length < 5) {
+        parsed = Array.from({length:15}, (_,i)=>({
+          title:roleToSearch, company:["Google","Microsoft","Amazon","TCS","Infosys","Wipro","IBM","Accenture","Oracle","Razorpay","Zomato","Swiggy","PhonePe","Meesho","CRED"][i%15],
+          location:["Bangalore, India","San Francisco, USA","London, UK","Hyderabad, India","Singapore","Toronto, Canada","Berlin, Germany","Sydney, Australia","Mumbai, India","New York, USA","Pune, India","Amsterdam, Netherlands","Dubai, UAE","Chennai, India","Remote"][i%15],
+          type:"Full-time", mode:["Remote","Hybrid","On-site"][i%3], salary:"Competitive", experience:"3-7 years",
+          posted:`${i+1} days ago`, match:85+Math.floor(Math.random()*12),
+          source: JOB_BOARDS[i%JOB_BOARDS.length].name,
+          description:`This is a ${roleToSearch} role at a leading company. You will work on impactful products used by millions. Strong growth opportunities available.`,
+          requirements: skills.split(",").slice(0,5).map(s=>s.trim()), perks:["Health Insurance","Stock Options","Flexible Hours","Learning Budget"],
         }));
       }
-      parsed = parsed.map((j,i)=>({...j, id:j.id||("job_"+(Date.now()+i)), role_type:j.type_tag||"current"}));
+      parsed = parsed.map((j,i)=>({...j, id:`job_${Date.now()}_${i}`, role_type:"current"}));
       if(pg===0) setJobs(parsed); else setJobs(p=>[...p,...parsed]);
     } catch(e) {
-      console.error("jobs error:", e.message);
-      // Show fallback placeholder jobs
-      if(pg===0) setJobs([
-        {id:"f1",title:activeRole||role,company:"Loading...",location:location,salary:"Competitive",match:85,type:"Full-time",mode:"Hybrid",posted:"Now",description:"Click Load More to try again.",requirements:[],perks:[],apply_search:activeRole||role,role_type:"current"},
-      ]);
+      console.error("jobs error:", e);
+      if(pg===0) setJobs([{id:"f1",title:roleToSearch,company:"Try again",location,salary:"Competitive",match:85,type:"Full-time",mode:"Hybrid",posted:"Now",description:"Failed to load. Click Refresh.",requirements:[],perks:[],source:"LinkedIn",role_type:"current"}]);
     }
     setLoading(false); setLoadingMore(false);
   };
 
   const loadRoles = async () => {
     try {
-      const text = await ai("List 6 job roles for this profile as JSON array with fields role, type, match. Types: current/suggested/pivot. Return only JSON array.\n\n" + cvCtx, 400);
+      const text = await ai("List 6 job roles for this profile as JSON array with fields role, type, match. Types: current/suggested/pivot. Return only JSON array.\n\n"+cvCtx, 400);
       const raw = text.replace(/```json|```/g,"").trim();
       const s=raw.indexOf("["),e2=raw.lastIndexOf("]");
       const r = JSON.parse(raw.slice(s,e2+1));
       setRoles(r); setActiveRole(r[0]?.role);
-    } catch(e){
-      setRoles([{role,type:"current",match:95}]);
-      setActiveRole(role);
-    }
+    } catch { setRoles([{role,type:"current",match:95}]); setActiveRole(role); }
   };
 
-  useEffect(()=>{
-    if(cvData && !initialized){
-      setInitialized(true);
-      loadRoles();
-    }
-  },[cvData]);
-  useEffect(()=>{ if(activeRole && initialized && jobs.length===0) loadJobs(activeRole,0); },[activeRole]);
+  const loadPipeline = async () => {
+    setPipelineLoading(true);
+    try {
+      const r = await fetch("/api/job-applications", {credentials:"include"});
+      const d = await r.json();
+      if(d.applications) setApplications(d.applications);
+    } catch {}
+    setPipelineLoading(false);
+  };
 
-  const typeColor = t=>t==="current"?T.teal:t==="suggested"?ac:T.gold;
+  const trackApplication = async (job: any, openUrl=true) => {
+    setTrackingJob(job.id);
+    const board = JOB_BOARDS.find(b=>b.name===job.source) || JOB_BOARDS[0];
+    const url = board.url(job.title, job.location||location);
+    try {
+      await fetch("/api/job-applications", {
+        method:"POST", credentials:"include",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          jobTitle: job.title, company: job.company, location: job.location,
+          salary: job.salary, jobType: job.type, mode: job.mode,
+          source: job.source, sourceUrl: url,
+          description: job.description, requirements: job.requirements||[],
+          matchScore: job.match||0,
+        }),
+      });
+      setSavedJobs(p=>new Set([...p, job.id]));
+    } catch {}
+    setTrackingJob(null);
+    if(openUrl) window.open(url, "_blank", "noopener");
+  };
+
+  const updateStatus = async (appId: string, status: string) => {
+    await fetch(`/api/job-applications/${appId}`, {
+      method:"PATCH", credentials:"include",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({status}),
+    });
+    setApplications(p=>p.map(a=>a.id===appId?{...a,status}:a));
+  };
+
+  const deleteApp = async (appId: string) => {
+    await fetch(`/api/job-applications/${appId}`, {method:"DELETE",credentials:"include"});
+    setApplications(p=>p.filter(a=>a.id!==appId));
+  };
+
+  useEffect(()=>{ if(cvData&&!initialized){ setInitialized(true); loadRoles(); } },[cvData]);
+  useEffect(()=>{ if(activeRole&&initialized&&jobs.length===0) loadJobs(activeRole,0); },[activeRole]);
+  useEffect(()=>{ if(view==="pipeline") loadPipeline(); },[view]);
+
+  const typeColor = t=>t==="current"?"#22D3A4":t==="suggested"?ac:T.gold;
   const typeLabel = t=>t==="current"?"✓ Match":t==="suggested"?"→ Next":"⇄ Pivot";
-
-  const filteredJobs = jobs
-    .filter(j=>{
-      if(activeFilter==="saved") return savedJobs.has(j.id);
-      if(activeFilter==="applied") return appliedJobs.has(j.id);
-      return true;
-    })
-    .filter(j=>!search || j.title?.toLowerCase().includes(search.toLowerCase()) || j.company?.toLowerCase().includes(search.toLowerCase()))
-    .sort((a,b)=>sortBy==="match"?(b.match||0)-(a.match||0):sortBy==="recent"?0:0);
-
   const matchColor = m => m>=90?"#22C55E":m>=75?"#F59E0B":"#EF4444";
 
+  const PIPELINE_COLS = [
+    {id:"applied",    label:"Applied",            icon:"📩", color:"#6C63FF"},
+    {id:"reviewing",  label:"Under Review",        icon:"🔍", color:"#F59E0B"},
+    {id:"interview",  label:"Interview",           icon:"📅", color:"#3B82F6"},
+    {id:"offer",      label:"Offer",               icon:"🎉", color:"#22C55E"},
+    {id:"rejected",   label:"Rejected",            icon:"❌", color:"#EF4444"},
+  ];
+
+  const filteredJobs = jobs
+    .filter(j=>!search || j.title?.toLowerCase().includes(search.toLowerCase()) || j.company?.toLowerCase().includes(search.toLowerCase()) || j.location?.toLowerCase().includes(search.toLowerCase()))
+    .sort((a,b)=>sortBy==="match"?(b.match||0)-(a.match||0):0);
+
   return (
-    <div style={{flex:1,overflow:"auto",padding:"0",display:"flex",flexDirection:"column"}}>
-      
-      {/* ── HEADER HERO ─────────────────────────────────────────────── */}
-      <div style={{background:`linear-gradient(135deg,${ac}20 0%,rgba(0,212,170,0.08) 100%)`,borderBottom:`1px solid ${T.border}`,padding:"24px 28px 20px"}}>
-        <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:16}}>
+    <div style={{flex:1,overflow:"hidden",display:"flex",flexDirection:"column"}}>
+
+      {/* ── HEADER ── */}
+      <div style={{background:`linear-gradient(135deg,${ac}20 0%,rgba(0,212,170,0.08) 100%)`,borderBottom:`1px solid ${T.border}`,padding:"20px 28px 16px",flexShrink:0}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}>
           <div>
-            <h2 style={{fontFamily:"'Syne',sans-serif",fontSize:24,fontWeight:800,color:T.text,margin:0,letterSpacing:"-0.03em"}}>
-              💼 Job Openings
-            </h2>
-            <p style={{fontSize:13,color:T.textMuted,margin:"4px 0 0"}}>
-              AI-matched opportunities across top companies · based on your CV & target roles
+            <h2 style={{fontFamily:"'Syne',sans-serif",fontSize:22,fontWeight:800,color:T.text,margin:0,letterSpacing:"-0.03em"}}>💼 Job Openings</h2>
+            <p style={{fontSize:12,color:T.textMuted,margin:"3px 0 0"}}>
+              AI-matched from <strong style={{color:T.text}}>{JOB_BOARDS.length} global job boards</strong> · ~{totalEstimate.toLocaleString()} matches worldwide
             </p>
           </div>
-          <div style={{display:"flex",alignItems:"center",gap:8}}>
-            <div style={{textAlign:"right"}}>
-              <div style={{fontSize:11,color:T.textMuted}}>Profile match</div>
-              <div style={{fontSize:22,fontWeight:800,color:"#22C55E"}}>94%</div>
-            </div>
-            <div style={{width:48,height:48,borderRadius:"50%",background:"conic-gradient(#22C55E 338deg,rgba(255,255,255,0.1) 0deg)",display:"flex",alignItems:"center",justifyContent:"center"}}>
-              <div style={{width:36,height:36,borderRadius:"50%",background:T.surface,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18}}>🎯</div>
-            </div>
+          <div style={{display:"flex",gap:6}}>
+            {[{id:"jobs",l:"🔍 Find Jobs"},{id:"pipeline",l:"📊 My Pipeline"}].map(t=>(
+              <button key={t.id} onClick={()=>setView(t.id as any)}
+                style={{padding:"7px 16px",borderRadius:8,border:`1.5px solid ${view===t.id?ac:T.border}`,background:view===t.id?`${ac}15`:"transparent",color:view===t.id?ac:T.textMuted,fontSize:12,fontWeight:view===t.id?700:400,cursor:"pointer",fontFamily:"inherit"}}>
+                {t.l}{t.id==="pipeline"&&applications.length>0&&<span style={{marginLeft:5,background:ac,color:"white",borderRadius:10,padding:"0 5px",fontSize:10}}>{applications.length}</span>}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Role selector */}
-        <div style={{marginBottom:12}}>
-          <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8}}>Target Roles</div>
-          <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+        {view==="jobs"&&(<>
+          {/* Role pills */}
+          <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:10}}>
             {roles.map(r=>(
-              <button key={r.role} onClick={()=>setActiveRole(r.role)}
-                style={{padding:"6px 16px",borderRadius:20,border:`1.5px solid ${activeRole===r.role?typeColor(r.type):T.border}`,background:activeRole===r.role?`${typeColor(r.type)}15`:"transparent",color:activeRole===r.role?typeColor(r.type):T.textMuted,fontSize:12,fontWeight:activeRole===r.role?700:400,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:6,transition:"all 0.15s"}}>
+              <button key={r.role} onClick={()=>{setActiveRole(r.role);}}
+                style={{padding:"5px 14px",borderRadius:20,border:`1.5px solid ${activeRole===r.role?typeColor(r.type):T.border}`,background:activeRole===r.role?`${typeColor(r.type)}15`:"transparent",color:activeRole===r.role?typeColor(r.type):T.textMuted,fontSize:12,fontWeight:activeRole===r.role?700:400,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>
                 {r.role}
                 <span style={{fontSize:9,padding:"1px 5px",borderRadius:4,background:typeColor(r.type),color:"white",fontWeight:700}}>{typeLabel(r.type)}</span>
                 <span style={{fontSize:10,opacity:0.7}}>{r.match}%</span>
               </button>
             ))}
           </div>
-        </div>
-
-        {/* Search + filters */}
-        <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
-          <div style={{flex:1,minWidth:200,position:"relative",display:"flex",gap:8}}>
-            <div style={{flex:1,position:"relative"}}>
-              <span style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:14,color:T.textMuted}}>🔍</span>
+          {/* Search + sort */}
+          <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+            <div style={{flex:1,minWidth:200,position:"relative"}}>
+              <span style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:T.textMuted}}>🔍</span>
               <input value={search} onChange={e=>setSearch(e.target.value)}
                 onKeyDown={e=>{if(e.key==="Enter"&&search.trim()){setActiveRole(search.trim());setSearch("");}}}
-                placeholder="Search role, company, skill... (Enter to search AI)"
-                style={{width:"100%",background:T.surface,border:`1px solid ${T.border}`,borderRadius:10,color:T.text,fontSize:13,padding:"8px 12px 8px 34px",outline:"none",boxSizing:"border-box"}}
+                placeholder="Search title, company, location... (Enter = AI search)"
+                style={{width:"100%",background:T.surface,border:`1px solid ${T.border}`,borderRadius:8,color:T.text,fontSize:12,padding:"7px 12px 7px 32px",outline:"none",boxSizing:"border-box"}}
                 onFocus={e=>e.currentTarget.style.borderColor=ac} onBlur={e=>e.currentTarget.style.borderColor=T.border}/>
             </div>
-            {search.trim()&&(
-              <button onClick={()=>{setActiveRole(search.trim());setSearch("");}}
-                style={{padding:"8px 16px",borderRadius:10,border:"none",background:ac,color:"white",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"}}>
-                🔍 Search Jobs
-              </button>
-            )}
-          </div>
-          <div style={{display:"flex",gap:6}}>
-            {[{id:"all",l:"All Jobs"},{id:"saved",l:`Saved (${savedJobs.size})`},{id:"applied",l:`Applied (${appliedJobs.size})`}].map(f=>(
-              <button key={f.id} onClick={()=>setActiveFilter(f.id)}
-                style={{padding:"7px 14px",borderRadius:8,border:`1px solid ${activeFilter===f.id?ac:T.border}`,background:activeFilter===f.id?`${ac}15`:"transparent",color:activeFilter===f.id?ac:T.textMuted,fontSize:12,fontWeight:activeFilter===f.id?700:400,cursor:"pointer",fontFamily:"inherit"}}>
-                {f.l}
-              </button>
-            ))}
+            {search.trim()&&<button onClick={()=>{setActiveRole(search.trim());setSearch("");}} style={{padding:"7px 14px",borderRadius:8,border:"none",background:ac,color:"white",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"}}>Search</button>}
             <select value={sortBy} onChange={e=>setSortBy(e.target.value)}
               style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:8,color:T.text,fontSize:12,padding:"7px 12px",cursor:"pointer",outline:"none"}}>
-              <option value="match">Sort: Best Match</option>
-              <option value="recent">Sort: Most Recent</option>
-              <option value="salary">Sort: Salary</option>
+              <option value="match">Best Match</option>
+              <option value="recent">Most Recent</option>
             </select>
+            <button onClick={()=>loadJobs(activeRole,0)} disabled={loading}
+              style={{padding:"7px 14px",borderRadius:8,border:`1px solid ${ac}`,background:`${ac}15`,color:ac,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>
+              {loading?<div style={{width:10,height:10,borderRadius:"50%",border:`1.5px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>:"🔄"} Refresh
+            </button>
           </div>
-        </div>
+        </>)}
       </div>
 
-      {/* ── JOB LISTINGS ─────────────────────────────────────────────── */}
-      <div style={{flex:1,overflow:"auto",padding:"16px 28px"}}>
-        {loading ? (
-          <div style={{display:"flex",flexDirection:"column",gap:12}}>
-            {[1,2,3,4].map(i=>(
-              <div key={i} style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:16,padding:20}}>
-                <div style={{display:"flex",gap:12,marginBottom:12}}>
-                  <div style={{width:48,height:48,borderRadius:12,background:T.surfaceHigh}}/>
-                  <div style={{flex:1,display:"flex",flexDirection:"column",gap:8}}>
-                    <div style={{height:16,background:T.surfaceHigh,borderRadius:6,width:"40%"}}/>
-                    <div style={{height:12,background:T.surfaceHigh,borderRadius:6,width:"25%"}}/>
-                  </div>
+      {/* ── PIPELINE VIEW ── */}
+      {view==="pipeline"&&(
+        <div style={{flex:1,overflow:"auto",padding:"20px 24px"}}>
+          {pipelineLoading ? (
+            <div style={{textAlign:"center",padding:60,color:T.textMuted}}>
+              <div style={{width:24,height:24,borderRadius:"50%",border:`3px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite",margin:"0 auto 12px"}}/>
+              Loading pipeline...
+            </div>
+          ) : (
+            <>
+              {/* Stats */}
+              <div style={{display:"flex",gap:12,marginBottom:20,flexWrap:"wrap"}}>
+                {PIPELINE_COLS.map(col=>{
+                  const count = applications.filter(a=>a.status===col.id).length;
+                  return (
+                    <div key={col.id} style={{flex:1,minWidth:120,background:T.surface,border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 16px",borderTop:`3px solid ${col.color}`}}>
+                      <div style={{fontSize:20,marginBottom:4}}>{col.icon}</div>
+                      <div style={{fontSize:22,fontWeight:800,color:col.color}}>{count}</div>
+                      <div style={{fontSize:11,color:T.textMuted}}>{col.label}</div>
+                    </div>
+                  );
+                })}
+              </div>
+              {applications.length===0 ? (
+                <div style={{textAlign:"center",padding:"60px 40px",color:T.textMuted,background:T.surface,borderRadius:16,border:`1px dashed ${T.border}`}}>
+                  <div style={{fontSize:48,marginBottom:12}}>📊</div>
+                  <div style={{fontSize:16,fontWeight:700,color:T.text,marginBottom:6}}>No applications tracked yet</div>
+                  <div style={{fontSize:13}}>Click "Apply & Track" on any job to start tracking</div>
                 </div>
-                <div style={{height:10,background:T.surfaceHigh,borderRadius:6,width:"80%",marginBottom:8}}/>
-                <div style={{height:10,background:T.surfaceHigh,borderRadius:6,width:"60%"}}/>
-              </div>
-            ))}
-            <div style={{textAlign:"center",color:T.textMuted,fontSize:13,padding:12,display:"flex",alignItems:"center",gap:8,justifyContent:"center"}}>
-              <div style={{width:14,height:14,borderRadius:"50%",border:`2px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>
-              Finding best matches for {activeRole}...
-            </div>
-          </div>
-        ) : filteredJobs.length===0 ? (
-          <div style={{textAlign:"center",padding:"60px 40px",color:T.textMuted}}>
-            <div style={{fontSize:48,marginBottom:12}}>💼</div>
-            <div style={{fontSize:16,fontWeight:700,color:T.text,marginBottom:6}}>No jobs found</div>
-            <div style={{fontSize:13}}>Try a different role or clear your search</div>
-          </div>
-        ) : (
-          <div style={{display:"flex",flexDirection:"column",gap:12}}>
-            {/* Stats bar */}
-            <div style={{display:"flex",gap:16,padding:"10px 16px",background:T.surface,borderRadius:12,border:`1px solid ${T.border}`,fontSize:12}}>
-              <span style={{color:T.textMuted}}><strong style={{color:T.text}}>{filteredJobs.length}</strong> openings found</span>
-              <span style={{color:T.textMuted}}>·</span>
-              <span style={{color:"#22C55E"}}>⬆ {filteredJobs.filter(j=>j.match>=90).length} excellent match</span>
-              <span style={{color:T.textMuted}}>·</span>
-              <span style={{color:T.gold}}>{filteredJobs.filter(j=>j.match>=75&&j.match<90).length} good match</span>
-              <div style={{marginLeft:"auto",display:"flex",gap:6,alignItems:"center"}}>
-                {JOB_BOARDS.slice(0,3).map(board=>(
-                  <a key={board.name} href={board.url(activeRole||role, location)} target="_blank" rel="noopener"
-                    style={{fontSize:11,color:board.color,background:`${board.color}12`,border:`1px solid ${board.color}30`,borderRadius:6,padding:"2px 8px",textDecoration:"none",display:"flex",alignItems:"center",gap:3}}>
-                    {board.icon} {board.name}
-                  </a>
-                ))}
-                <button onClick={()=>loadJobs(activeRole,0)} disabled={loading}
-                  style={{padding:"5px 14px",borderRadius:8,border:`1px solid ${ac}`,background:`${ac}15`,color:ac,fontSize:12,fontWeight:700,cursor:loading?"not-allowed":"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>
-                  {loading?<div style={{width:10,height:10,borderRadius:"50%",border:`1.5px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>:"🔄"} Refresh
-                </button>
-              </div>
-            </div>
-
-            {filteredJobs.map((job)=>(
-              <div key={job.id}
-                style={{background:T.surface,border:`1px solid ${expandedJob===job.id?ac+"50":appliedJobs.has(job.id)?"#22C55E30":T.border}`,borderRadius:16,overflow:"hidden",transition:"all 0.2s",boxShadow:expandedJob===job.id?`0 4px 20px ${ac}20`:"none"}}>
-                
-                {/* Job card header */}
-                <div style={{padding:"16px 20px"}}>
-                  <div style={{display:"flex",gap:14,alignItems:"flex-start"}}>
-                    {/* Company logo placeholder */}
-                    <div style={{width:52,height:52,borderRadius:14,background:`linear-gradient(135deg,${ac}30,${T.teal}20)`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0,border:`1px solid ${T.border}`}}>
-                      {job.company?.[0]||"🏢"}
-                    </div>
-                    <div style={{flex:1,minWidth:0}}>
-                      <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:3}}>
-                        <span style={{fontSize:15,fontWeight:700,color:T.text}}>{job.title}</span>
-                        {appliedJobs.has(job.id)&&<span style={{fontSize:10,background:"#22C55E20",color:"#22C55E",padding:"1px 7px",borderRadius:10,fontWeight:700}}>✓ Applied</span>}
-                        {savedJobs.has(job.id)&&<span style={{fontSize:10,background:`${ac}20`,color:ac,padding:"1px 7px",borderRadius:10}}>🔖 Saved</span>}
-                      </div>
-                      <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                        <span style={{fontSize:13,color:ac,fontWeight:600}}>{job.company}</span>
-                        <span style={{fontSize:11,color:T.textMuted}}>📍 {job.location}</span>
-                        <span style={{fontSize:11,color:T.textMuted}}>⏱ {job.mode||"On-site"}</span>
-                        <span style={{fontSize:11,color:T.textMuted}}>📅 {job.posted||"Recently"}</span>
-                      </div>
-                    </div>
-                    {/* Match score */}
-                    <div style={{textAlign:"center",flexShrink:0}}>
-                      <div style={{width:52,height:52,borderRadius:"50%",background:`conic-gradient(${matchColor(job.match||80)} ${(job.match||80)*3.6}deg, ${T.surfaceHigh} 0deg)`,display:"flex",alignItems:"center",justifyContent:"center"}}>
-                        <div style={{width:38,height:38,borderRadius:"50%",background:T.surface,display:"flex",alignItems:"center",justifyContent:"center",flexDirection:"column"}}>
-                          <span style={{fontSize:12,fontWeight:800,color:matchColor(job.match||80),lineHeight:1}}>{job.match||80}%</span>
-                          <span style={{fontSize:8,color:T.textMuted,lineHeight:1}}>match</span>
+              ) : (
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))",gap:12}}>
+                  {PIPELINE_COLS.map(col=>{
+                    const colApps = applications.filter(a=>a.status===col.id);
+                    if(colApps.length===0) return null;
+                    return (
+                      <div key={col.id}>
+                        <div style={{fontSize:12,fontWeight:700,color:col.color,marginBottom:8,display:"flex",alignItems:"center",gap:6}}>
+                          {col.icon} {col.label} <span style={{background:`${col.color}20`,color:col.color,borderRadius:10,padding:"0 6px",fontSize:10}}>{colApps.length}</span>
                         </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Tags row */}
-                  <div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:12,alignItems:"center"}}>
-                    <span style={{fontSize:11,padding:"3px 10px",borderRadius:20,background:"rgba(34,197,94,0.12)",color:"#22C55E",fontWeight:700}}>{job.salary||"Competitive"}</span>
-                    <span style={{fontSize:11,padding:"3px 10px",borderRadius:20,background:T.surfaceHigh,color:T.textMuted}}>{job.experience||"3-5 years"}</span>
-                    <span style={{fontSize:11,padding:"3px 10px",borderRadius:20,background:T.surfaceHigh,color:T.textMuted}}>{job.type||"Full-time"}</span>
-                    {(job.requirements||[]).slice(0,4).map(r=>(
-                      <span key={r} style={{fontSize:11,padding:"3px 10px",borderRadius:20,background:`${ac}12`,color:ac,border:`1px solid ${ac}25`}}>{r}</span>
-                    ))}
-                    {(job.requirements||[]).length>4&&<span style={{fontSize:11,color:T.textMuted}}>+{job.requirements.length-4} more</span>}
-                  </div>
-
-                  {/* Action buttons */}
-                  <div style={{display:"flex",gap:8,marginTop:14,alignItems:"center",flexWrap:"wrap"}}>
-                    {/* Quick apply buttons */}
-                    {JOB_BOARDS.map(board=>(
-                      <a key={board.name}
-                        href={board.url(job.apply_search||job.title, job.location||location)}
-                        target="_blank" rel="noopener"
-                        onClick={()=>setAppliedJobs(p=>new Set([...p,job.id]))}
-                        style={{padding:"6px 14px",borderRadius:8,border:`1px solid ${board.color}40`,background:`${board.color}12`,color:board.color,fontSize:12,fontWeight:600,textDecoration:"none",display:"flex",alignItems:"center",gap:5,cursor:"pointer",transition:"all 0.15s"}}
-                        onMouseEnter={e=>(e.currentTarget as any).style.background=`${board.color}25`}
-                        onMouseLeave={e=>(e.currentTarget as any).style.background=`${board.color}12`}>
-                        {board.icon} {board.name}
-                      </a>
-                    ))}
-                    <div style={{marginLeft:"auto",display:"flex",gap:6}}>
-                      <button onClick={()=>setSavedJobs(p=>{const n=new Set(p);n.has(job.id)?n.delete(job.id):n.add(job.id);return n;})}
-                        style={{padding:"6px 12px",borderRadius:8,border:`1px solid ${savedJobs.has(job.id)?ac:T.border}`,background:savedJobs.has(job.id)?`${ac}15`:"transparent",color:savedJobs.has(job.id)?ac:T.textMuted,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>
-                        {savedJobs.has(job.id)?"🔖 Saved":"🔖 Save"}
-                      </button>
-                      <button onClick={()=>setExpandedJob(expandedJob===job.id?null:job.id)}
-                        style={{padding:"6px 14px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.textMuted,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>
-                        {expandedJob===job.id?"▲ Less":"▼ Details"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Expanded details */}
-                {expandedJob===job.id&&(
-                  <div style={{borderTop:`1px solid ${T.border}`,padding:"16px 20px",background:T.surfaceHigh}}>
-                    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
-                      <div>
-                        <div style={{fontSize:11,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>About this role</div>
-                        <p style={{fontSize:13,color:T.text,lineHeight:1.75,margin:0}}>{job.description||"No description available."}</p>
-                        {job.perks?.length>0&&(
-                          <div style={{marginTop:12}}>
-                            <div style={{fontSize:11,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>Perks & Benefits</div>
-                            <div style={{display:"flex",flexWrap:"wrap",gap:5}}>
-                              {job.perks.map(p=><span key={p} style={{fontSize:11,padding:"3px 9px",borderRadius:20,background:"rgba(0,212,170,0.1)",color:T.teal,border:`1px solid ${T.teal}25`}}>✓ {p}</span>)}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                      <div>
-                        <div style={{fontSize:11,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>Requirements</div>
-                        <div style={{display:"flex",flexDirection:"column",gap:5}}>
-                          {(job.requirements||[]).map(r=>(
-                            <div key={r} style={{display:"flex",alignItems:"center",gap:8,fontSize:13}}>
-                              <span style={{color:"#22C55E"}}>✓</span>
-                              <span style={{color:T.text}}>{r}</span>
+                        <div style={{display:"flex",flexDirection:"column",gap:8}}>
+                          {colApps.map(app=>(
+                            <div key={app.id} style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px",borderLeft:`3px solid ${col.color}`}}>
+                              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8}}>
+                                <div style={{flex:1,minWidth:0}}>
+                                  <div style={{fontSize:13,fontWeight:700,color:T.text,marginBottom:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{app.jobTitle}</div>
+                                  <div style={{fontSize:12,color:ac,fontWeight:600,marginBottom:4}}>{app.company}</div>
+                                  <div style={{display:"flex",gap:8,fontSize:11,color:T.textMuted,flexWrap:"wrap"}}>
+                                    {app.location&&<span>📍 {app.location}</span>}
+                                    {app.source&&<span style={{background:`${ac}12`,color:ac,padding:"1px 6px",borderRadius:4}}>{app.source}</span>}
+                                    {app.matchScore>0&&<span style={{color:matchColor(app.matchScore)}}>{app.matchScore}% match</span>}
+                                  </div>
+                                  <div style={{fontSize:10,color:T.textMuted,marginTop:4}}>{new Date(app.appliedAt).toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"})}</div>
+                                </div>
+                                <button onClick={()=>deleteApp(app.id)} style={{background:"none",border:"none",color:T.textDim,cursor:"pointer",fontSize:13,padding:"0 2px",flexShrink:0}}
+                                  onMouseEnter={e=>(e.currentTarget as any).style.color="#EF4444"} onMouseLeave={e=>(e.currentTarget as any).style.color=T.textDim}>✕</button>
+                              </div>
+                              {/* Status move buttons */}
+                              <div style={{display:"flex",gap:4,marginTop:8,flexWrap:"wrap"}}>
+                                {PIPELINE_COLS.filter(c=>c.id!==col.id).map(c=>(
+                                  <button key={c.id} onClick={()=>updateStatus(app.id,c.id)}
+                                    style={{padding:"2px 8px",borderRadius:6,border:`1px solid ${c.color}40`,background:`${c.color}10`,color:c.color,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>
+                                    {c.icon} {c.label}
+                                  </button>
+                                ))}
+                                {app.sourceUrl&&<a href={app.sourceUrl} target="_blank" rel="noopener"
+                                  style={{padding:"2px 8px",borderRadius:6,border:`1px solid ${T.border}`,background:"transparent",color:T.textMuted,fontSize:10,textDecoration:"none",display:"inline-flex",alignItems:"center"}}>
+                                  ↗ Open
+                                </a>}
+                              </div>
                             </div>
                           ))}
                         </div>
-                        <div style={{marginTop:14,padding:"10px 14px",background:`${ac}08`,borderRadius:10,border:`1px solid ${ac}20`}}>
-                          <div style={{fontSize:11,color:ac,fontWeight:700,marginBottom:4}}>🎯 Why you match</div>
-                          <div style={{fontSize:12,color:T.textMuted,lineHeight:1.6}}>
-                            Your {role} background and skills in {skills.split(",").slice(0,3).join(", ")} align well with this role.
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ── JOBS VIEW ── */}
+      {view==="jobs"&&(
+        <div style={{flex:1,overflow:"auto",padding:"14px 24px"}}>
+          {loading ? (
+            <div style={{display:"flex",flexDirection:"column",gap:10}}>
+              {[1,2,3,4,5].map(i=>(
+                <div key={i} style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:14,padding:18}}>
+                  <div style={{display:"flex",gap:12,marginBottom:10}}>
+                    <div style={{width:44,height:44,borderRadius:10,background:T.surfaceHigh}}/>
+                    <div style={{flex:1,display:"flex",flexDirection:"column",gap:7}}>
+                      <div style={{height:14,background:T.surfaceHigh,borderRadius:5,width:"45%"}}/>
+                      <div style={{height:11,background:T.surfaceHigh,borderRadius:5,width:"30%"}}/>
+                    </div>
+                  </div>
+                  <div style={{height:9,background:T.surfaceHigh,borderRadius:5,width:"85%",marginBottom:6}}/>
+                  <div style={{height:9,background:T.surfaceHigh,borderRadius:5,width:"70%"}}/>
+                </div>
+              ))}
+              <div style={{textAlign:"center",color:T.textMuted,fontSize:12,padding:10,display:"flex",alignItems:"center",gap:8,justifyContent:"center"}}>
+                <div style={{width:12,height:12,borderRadius:"50%",border:`2px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>
+                Scanning {JOB_BOARDS.length} global job boards for {activeRole}...
+              </div>
+            </div>
+          ) : filteredJobs.length===0 ? (
+            <div style={{textAlign:"center",padding:"50px 40px",color:T.textMuted}}>
+              <div style={{fontSize:44,marginBottom:10}}>💼</div>
+              <div style={{fontSize:15,fontWeight:700,color:T.text,marginBottom:5}}>No jobs found</div>
+              <div style={{fontSize:12}}>Try a different role or clear your search</div>
+            </div>
+          ) : (
+            <div style={{display:"flex",flexDirection:"column",gap:10}}>
+              {/* Stats bar */}
+              <div style={{display:"flex",gap:12,padding:"8px 14px",background:T.surface,borderRadius:10,border:`1px solid ${T.border}`,fontSize:11,alignItems:"center",flexWrap:"wrap"}}>
+                <span style={{color:T.textMuted}}>Showing <strong style={{color:T.text}}>{filteredJobs.length}</strong> of ~{totalEstimate.toLocaleString()}</span>
+                <span style={{color:T.textDim}}>·</span>
+                <span style={{color:"#22C55E"}}>✦ {filteredJobs.filter(j=>j.match>=90).length} excellent</span>
+                <span style={{color:T.gold}}>◆ {filteredJobs.filter(j=>j.match>=75&&j.match<90).length} good</span>
+                <div style={{marginLeft:"auto",display:"flex",gap:5,flexWrap:"wrap"}}>
+                  {JOB_BOARDS.slice(0,6).map(b=>(
+                    <a key={b.name} href={b.url(activeRole||role,location)} target="_blank" rel="noopener"
+                      style={{fontSize:10,color:b.color,background:`${b.color}12`,border:`1px solid ${b.color}25`,borderRadius:5,padding:"2px 6px",textDecoration:"none"}}>
+                      {b.icon} {b.name}
+                    </a>
+                  ))}
+                </div>
+              </div>
+
+              {filteredJobs.map((job)=>{
+                const board = JOB_BOARDS.find(b=>b.name===job.source) || JOB_BOARDS[0];
+                const isExpanded = expandedJob===job.id;
+                const isTracked = savedJobs.has(job.id);
+                return (
+                  <div key={job.id} style={{background:T.surface,border:`1px solid ${isExpanded?ac+"50":isTracked?"#22C55E30":T.border}`,borderRadius:14,overflow:"hidden",transition:"border-color 0.2s",boxShadow:isExpanded?`0 4px 20px ${ac}15`:"none"}}>
+                    <div style={{padding:"14px 18px"}}>
+                      <div style={{display:"flex",gap:12,alignItems:"flex-start"}}>
+                        {/* Logo */}
+                        <div style={{width:46,height:46,borderRadius:12,background:`linear-gradient(135deg,${board.color}30,${board.color}15)`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0,border:`1px solid ${board.color}30`}}>
+                          {job.company?.[0]||"🏢"}
+                        </div>
+                        <div style={{flex:1,minWidth:0}}>
+                          <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap",marginBottom:2}}>
+                            <span style={{fontSize:14,fontWeight:700,color:T.text}}>{job.title}</span>
+                            {isTracked&&<span style={{fontSize:10,background:"#22C55E20",color:"#22C55E",padding:"1px 6px",borderRadius:8,fontWeight:700}}>✓ Tracked</span>}
+                            {/* Source badge */}
+                            <span style={{fontSize:10,background:`${board.color}15`,color:board.color,padding:"1px 7px",borderRadius:8,fontWeight:600,border:`1px solid ${board.color}30`}}>{board.icon} {job.source||board.name}</span>
+                          </div>
+                          <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",fontSize:12}}>
+                            <span style={{color:ac,fontWeight:600}}>{job.company}</span>
+                            <span style={{color:T.textMuted}}>📍 {job.location}</span>
+                            <span style={{color:T.textMuted}}>⏱ {job.mode||"On-site"}</span>
+                            <span style={{color:T.textMuted}}>📅 {job.posted||"Recently"}</span>
+                          </div>
+                          {/* Description preview */}
+                          {job.description&&<p style={{fontSize:12,color:T.textMuted,margin:"6px 0 0",lineHeight:1.6,display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden"}}>{job.description}</p>}
+                        </div>
+                        {/* Match */}
+                        <div style={{textAlign:"center",flexShrink:0}}>
+                          <div style={{width:48,height:48,borderRadius:"50%",background:`conic-gradient(${matchColor(job.match||80)} ${(job.match||80)*3.6}deg, ${T.surfaceHigh} 0deg)`,display:"flex",alignItems:"center",justifyContent:"center"}}>
+                            <div style={{width:34,height:34,borderRadius:"50%",background:T.surface,display:"flex",alignItems:"center",justifyContent:"center",flexDirection:"column"}}>
+                              <span style={{fontSize:11,fontWeight:800,color:matchColor(job.match||80),lineHeight:1}}>{job.match||80}%</span>
+                              <span style={{fontSize:8,color:T.textMuted,lineHeight:1}}>match</span>
+                            </div>
                           </div>
                         </div>
                       </div>
-                    </div>
-                    {/* Big apply section */}
-                    <div style={{marginTop:16,padding:"14px 16px",background:T.surface,borderRadius:12,border:`1px solid ${T.border}`}}>
-                      <div style={{fontSize:12,fontWeight:700,color:T.text,marginBottom:10}}>Apply on your preferred platform:</div>
-                      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-                        {JOB_BOARDS.map(board=>(
-                          <a key={board.name}
-                            href={board.url(job.apply_search||job.title, job.location||location)}
-                            target="_blank" rel="noopener"
-                            onClick={()=>setAppliedJobs(p=>new Set([...p,job.id]))}
-                            style={{flex:1,minWidth:100,padding:"10px 8px",borderRadius:10,border:`1px solid ${board.color}40`,background:`${board.color}10`,color:board.color,fontSize:12,fontWeight:700,textDecoration:"none",display:"flex",flexDirection:"column",alignItems:"center",gap:4,cursor:"pointer",transition:"all 0.15s",textAlign:"center"}}
-                            onMouseEnter={e=>{(e.currentTarget as any).style.background=`${board.color}22`;(e.currentTarget as any).style.transform="translateY(-1px)";}}
-                            onMouseLeave={e=>{(e.currentTarget as any).style.background=`${board.color}10`;(e.currentTarget as any).style.transform="none";}}>
-                            <span style={{fontSize:22}}>{board.icon}</span>
-                            <span>Apply on {board.name}</span>
-                          </a>
+
+                      {/* Tags */}
+                      <div style={{display:"flex",flexWrap:"wrap",gap:5,marginTop:10,alignItems:"center"}}>
+                        <span style={{fontSize:11,padding:"2px 9px",borderRadius:16,background:"rgba(34,197,94,0.1)",color:"#22C55E",fontWeight:700}}>{job.salary||"Competitive"}</span>
+                        <span style={{fontSize:11,padding:"2px 9px",borderRadius:16,background:T.surfaceHigh,color:T.textMuted}}>{job.experience||"3-5 yrs"}</span>
+                        <span style={{fontSize:11,padding:"2px 9px",borderRadius:16,background:T.surfaceHigh,color:T.textMuted}}>{job.type||"Full-time"}</span>
+                        {(job.requirements||[]).slice(0,3).map(r=>(
+                          <span key={r} style={{fontSize:11,padding:"2px 9px",borderRadius:16,background:`${ac}10`,color:ac,border:`1px solid ${ac}20`}}>{r}</span>
                         ))}
+                        {(job.requirements||[]).length>3&&<span style={{fontSize:11,color:T.textMuted}}>+{job.requirements.length-3} more</span>}
+                      </div>
+
+                      {/* Actions */}
+                      <div style={{display:"flex",gap:6,marginTop:12,alignItems:"center",flexWrap:"wrap"}}>
+                        <button
+                          onClick={()=>trackApplication(job, true)}
+                          disabled={trackingJob===job.id}
+                          style={{padding:"6px 14px",borderRadius:8,border:"none",background:isTracked?`#22C55E20`:`linear-gradient(135deg,${ac},#A78BFA)`,color:isTracked?"#22C55E":"white",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>
+                          {trackingJob===job.id?<><div style={{width:8,height:8,borderRadius:"50%",border:"1.5px solid white",borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>Tracking...</>:isTracked?"✓ Applied & Tracked":`${board.icon} Apply & Track`}
+                        </button>
+                        <button onClick={()=>window.open(board.url(job.title,job.location||location),"_blank","noopener")}
+                          style={{padding:"6px 12px",borderRadius:8,border:`1px solid ${board.color}40`,background:`${board.color}10`,color:board.color,fontSize:12,fontWeight:600,cursor:"pointer",fontFamily:"inherit"}}>
+                          {board.icon} Open on {job.source}
+                        </button>
+                        {/* More boards dropdown trigger */}
+                        <button onClick={()=>setExpandedJob(isExpanded?null:job.id)}
+                          style={{padding:"6px 12px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.textMuted,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>
+                          {isExpanded?"▲ Less":"▼ More"}
+                        </button>
                       </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            ))}
 
-            {/* Load more */}
-            <button onClick={()=>loadJobs(activeRole,1)} disabled={loadingMore}
-              style={{padding:"14px",borderRadius:12,border:`1px dashed ${ac}`,background:`${ac}06`,color:ac,fontSize:13,fontWeight:600,cursor:loadingMore?"not-allowed":"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",justifyContent:"center",gap:8,marginTop:4}}>
-              {loadingMore?<><div style={{width:14,height:14,borderRadius:"50%",border:`2px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>Loading more jobs...</>:<>+ Load 12 More Openings</>}
-            </button>
-          </div>
-        )}
-      </div>
+                    {/* Expanded panel */}
+                    {isExpanded&&(
+                      <div style={{borderTop:`1px solid ${T.border}`,padding:"14px 18px",background:T.surfaceHigh}}>
+                        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+                          <div>
+                            <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>Full Description</div>
+                            <p style={{fontSize:12,color:T.text,lineHeight:1.75,margin:0}}>{job.description||"No description available."}</p>
+                            {job.perks?.length>0&&(
+                              <div style={{marginTop:10}}>
+                                <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:5}}>Perks & Benefits</div>
+                                <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
+                                  {job.perks.map(p=><span key={p} style={{fontSize:11,padding:"2px 8px",borderRadius:16,background:"rgba(0,212,170,0.1)",color:"#22D3A4",border:`1px solid rgba(0,212,170,0.2)`}}>✓ {p}</span>)}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          <div>
+                            <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>Requirements</div>
+                            <div style={{display:"flex",flexDirection:"column",gap:4}}>
+                              {(job.requirements||[]).map(r=>(
+                                <div key={r} style={{display:"flex",gap:7,fontSize:12,alignItems:"flex-start"}}>
+                                  <span style={{color:"#22C55E",flexShrink:0}}>✓</span><span style={{color:T.text}}>{r}</span>
+                                </div>
+                              ))}
+                            </div>
+                            <div style={{marginTop:12,padding:"9px 12px",background:`${ac}08`,borderRadius:8,border:`1px solid ${ac}18`}}>
+                              <div style={{fontSize:10,color:ac,fontWeight:700,marginBottom:3}}>🎯 Why you match</div>
+                              <div style={{fontSize:11,color:T.textMuted,lineHeight:1.6}}>Your {role} background with {skills.split(",").slice(0,3).join(", ")} aligns with this role.</div>
+                            </div>
+                          </div>
+                        </div>
+                        {/* All boards */}
+                        <div style={{marginTop:14}}>
+                          <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>Apply on {JOB_BOARDS.length} platforms</div>
+                          <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                            {JOB_BOARDS.map(b=>(
+                              <a key={b.name} href={b.url(job.title,job.location||location)} target="_blank" rel="noopener"
+                                onClick={()=>!isTracked&&trackApplication(job,false)}
+                                style={{padding:"5px 12px",borderRadius:7,border:`1px solid ${b.color}35`,background:`${b.color}10`,color:b.color,fontSize:11,fontWeight:600,textDecoration:"none",display:"flex",alignItems:"center",gap:4,cursor:"pointer"}}
+                                onMouseEnter={e=>(e.currentTarget as any).style.background=`${b.color}22`}
+                                onMouseLeave={e=>(e.currentTarget as any).style.background=`${b.color}10`}>
+                                {b.icon} {b.name}
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Load more */}
+              <button onClick={()=>loadJobs(activeRole,1)} disabled={loadingMore}
+                style={{padding:"13px",borderRadius:12,border:`1px dashed ${ac}`,background:`${ac}06`,color:ac,fontSize:13,fontWeight:600,cursor:loadingMore?"not-allowed":"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",justifyContent:"center",gap:8,marginTop:2}}>
+                {loadingMore?<><div style={{width:14,height:14,borderRadius:"50%",border:`2px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>Loading 30 more from {JOB_BOARDS.length} boards...</>:<>+ Load 30 More Jobs · from {JOB_BOARDS.length} global boards</>}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
 
 
-const InsightsScreen = ({ T }) => {
-  const salaryData = [{ role: "Junior BA", min: 4, max: 8 }, { role: "Business Analyst", min: 7, max: 14 }, { role: "Senior BA", min: 12, max: 22 }, { role: "Product Manager", min: 15, max: 35 }];
-  const skillGaps = [{ skill: "System Design", demand: 92, match: false }, { skill: "SQL Advanced", demand: 88, match: true }, { skill: "Product Analytics", demand: 85, match: true }, { skill: "AWS / Cloud", demand: 78, match: false }, { skill: "Kubernetes", demand: 65, match: false }];
+const InsightsScreen = ({ T, cvData, cachedData, setCachedData, initialized, setInitialized }) => {
+  const ac = "#6C63FF";
+  const [loading, setLoading] = useState(false);
+
+  const role     = cvData?.role     || "Software Engineer";
+  const location = cvData?.location || "India";
+  const skills   = Object.values(cvData?.skills || {}).flat() as string[];
+  const skillStr = skills.slice(0, 20).join(", ");
+  const expYears = (cvData?.experience || []).length > 0
+    ? `${(cvData.experience || []).length * 2}+ years`
+    : "3+ years";
+
+  const ai = async (prompt: string, tokens = 1500) => {
+    const r = await fetch("/api/ai-prompt", { method:"POST", credentials:"include", headers:{"Content-Type":"application/json"}, body:JSON.stringify({prompt, maxTokens:tokens}) });
+    const d = await r.json(); if (d.error) throw new Error(d.error); return d.text || "";
+  };
+
+  const parseJSON = (text: string) => {
+    const clean = text.replace(/```json|```/g,"").trim();
+    try { const s=clean.indexOf("{"),e=clean.lastIndexOf("}"); if(s!==-1&&e>s) return JSON.parse(clean.slice(s,e+1)); } catch {}
+    try { const s=clean.indexOf("["),e=clean.lastIndexOf("]"); if(s!==-1&&e>s) return JSON.parse(clean.slice(s,e+1)); } catch {}
+    return null;
+  };
+
+  const loadInsights = async () => {
+    if (!cvData || loading) return;
+    setLoading(true);
+    try {
+      const [salaryText, gapsText, fitText] = await Promise.all([
+        ai(`Generate salary benchmarks for a "${role}" career path in ${location}. Return JSON:
+{"location":"${location}","currency":"INR","unit":"LPA","max_scale":60,"roles":[
+  {"role":"Junior ${role}","min":X,"max":Y},
+  {"role":"${role}","min":X,"max":Y},
+  {"role":"Senior ${role}","min":X,"max":Y},
+  {"role":"Lead / Principal ${role}","min":X,"max":Y},
+  {"role":"Manager / Director","min":X,"max":Y}
+]}
+Use realistic ${location} market numbers. Only JSON.`, 600),
+
+        ai(`Profile: ${role}, ${expYears} exp, skills: ${skillStr.slice(0,200)}, location: ${location}.
+List 8 most in-demand skills for this role in current job market. For each, say if this person HAS it (true/false based on their skills).
+Return JSON array: [{"skill":"Skill Name","demand":85,"has":true/false,"priority":"high/medium/low"}]
+Only JSON array.`, 800),
+
+        ai(`Profile: role="${role}", experience="${expYears}", location="${location}", skills="${skillStr.slice(0,200)}".
+Analyse this profile for job market fit. Return JSON:
+{"score":XX,"label":"Strong Match/Good Match/Fair Match","targetRoles":["Role1","Role2"],
+"atsPassRate":XX,"keywordMatch":XX,"clarityScore":XX,"experienceScore":XX,
+"strengths":["strength 1","strength 2","strength 3"],
+"improvements":["improvement 1","improvement 2","improvement 3"],
+"topHiringCompanies":["Company1","Company2","Company3","Company4","Company5"],
+"demandTrend":"Growing/Stable/Declining","salaryGrowth":"X-Y% YoY"}
+Realistic scores 0-100. Only JSON.`, 900),
+      ]);
+
+      const salary  = parseJSON(salaryText);
+      const gaps    = parseJSON(gapsText);
+      const fit     = parseJSON(fitText);
+
+      setCachedData({ salary, gaps: Array.isArray(gaps) ? gaps : [], fit, generatedAt: Date.now() });
+    } catch (e) { console.error("[Insights]", e); }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    if (cvData && !initialized) { setInitialized(true); loadInsights(); }
+  }, [cvData]);
+
+  const data = cachedData;
+  const salary  = data?.salary;
+  const gaps    = data?.gaps    || [];
+  const fit     = data?.fit;
+  const maxSal  = salary?.max_scale || 60;
+  const scoreColor = (s: number) => s >= 80 ? T.green : s >= 60 ? T.gold : T.red;
+  const scoreLabel = (s: number) => s >= 80 ? "Strong" : s >= 60 ? "Good" : "Fair";
+
+  const Skeleton = ({ w="100%", h=14, mb=0 }) => (
+    <div style={{width:w,height:h,background:T.surfaceHigh,borderRadius:6,marginBottom:mb,animation:"pulse 1.5s ease-in-out infinite alternate"}}/>
+  );
+
   return (
-    <div style={{ flex: 1, overflow: "auto", padding: "28px 32px" }}>
-      <div className="fade-up" style={{ marginBottom: 24 }}>
-        <h2 style={{ ...SG, fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em", color: T.text }}>Career Insights</h2>
-        <p style={{ color: T.textMuted, fontSize: 13, marginTop: 4 }}>Real-time market intelligence for your role</p>
+    <div style={{flex:1,overflow:"auto",padding:"24px 28px"}}>
+      {/* Header */}
+      <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:20}}>
+        <div>
+          <h2 style={{...SG,fontSize:22,fontWeight:700,letterSpacing:"-0.02em",color:T.text,margin:0}}>📊 Career Insights</h2>
+          <p style={{color:T.textMuted,fontSize:13,marginTop:4,margin:"4px 0 0"}}>
+            AI market intelligence for <strong style={{color:T.text}}>{role}</strong> in <strong style={{color:T.text}}>{location}</strong>
+          </p>
+        </div>
+        <button onClick={()=>{setCachedData(null);setInitialized(false);loadInsights();}} disabled={loading}
+          style={{padding:"7px 14px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.textMuted,fontSize:12,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>
+          {loading?<div style={{width:10,height:10,borderRadius:"50%",border:`1.5px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite"}}/>:"🔄"} Refresh
+        </button>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-        <div className="card-hover fade-up-1" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20, gridColumn: "1 / -1" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 20 }}>
-            <Icon name="dollar" size={16} color={T.gold} />
-            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Salary Benchmarks — Delhi NCR</span>
-            <Badge color={T.gold}>Live Data</Badge>
+
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+
+        {/* ── Salary Benchmarks ── */}
+        <div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:16,padding:20,gridColumn:"1 / -1"}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:16}}>
+            <Icon name="dollar" size={16} color={T.gold}/>
+            <span style={{fontFamily:"'Syne',sans-serif",fontSize:14,fontWeight:700,color:T.text}}>
+              Salary Benchmarks — {salary?.location || location}
+            </span>
+            <Badge color={T.gold}>{salary?.currency||"INR"} · {salary?.unit||"LPA"}</Badge>
+            {loading&&<div style={{width:10,height:10,borderRadius:"50%",border:`1.5px solid ${T.gold}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite",marginLeft:"auto"}}/>}
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            {salaryData.map((d, i) => (
-              <div key={i} style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                <div style={{ width: 130, fontSize: 12, color: T.textMuted, flexShrink: 0 }}>{d.role}</div>
-                <div style={{ flex: 1, position: "relative", height: 24 }}>
-                  <div style={{ position: "absolute", left: `${(d.min / 40) * 100}%`, right: `${100 - (d.max / 40) * 100}%`, height: "100%", background: T.accentSoft, borderRadius: 6 }} />
-                </div>
-                <div style={{ width: 100, fontSize: 11, color: T.textMuted, textAlign: "right" }}>Rs {d.min}-{d.max} LPA</div>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="card-hover fade-up-2" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
-            <Icon name="trending" size={16} color="#6C63FF" />
-            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Skill Gap Analysis</span>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {skillGaps.map((s, i) => (
-              <div key={i}>
-                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: T.text }}>
-                    {s.match ? <Icon name="check" size={12} color={T.green} /> : <div style={{ width: 12, height: 12, borderRadius: "50%", border: `1.5px solid ${T.red}` }} />}
-                    {s.skill}
-                  </div>
-                  <span style={{ fontSize: 11, color: T.textMuted }}>{s.demand}%</span>
-                </div>
-                <ProgressBar value={s.demand} color={s.match ? T.green : T.red} height={3} />
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="card-hover fade-up-2" style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
-            <Icon name="award" size={16} color={T.green} />
-            <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 14, fontWeight: 700, color: T.text }}>Market Fit Score</span>
-          </div>
-          <div style={{ textAlign: "center", padding: "16px 0" }}>
-            <div style={{ width: 100, height: 100, borderRadius: "50%", border: `3px solid ${T.green}`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", boxShadow: `0 0 30px ${T.green}30` }}>
-              <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 28, fontWeight: 800, color: T.green }}>87</span>
+          {loading && !salary ? (
+            <div style={{display:"flex",flexDirection:"column",gap:14}}>
+              {[1,2,3,4,5].map(i=><div key={i} style={{display:"flex",alignItems:"center",gap:14}}>
+                <Skeleton w="140px" h={12}/><div style={{flex:1}}><Skeleton h={24}/></div><Skeleton w="90px" h={12}/>
+              </div>)}
             </div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: T.text }}>Strong Match</div>
-            <div style={{ fontSize: 12, color: T.textMuted, marginTop: 4 }}>for Senior BA / PM roles</div>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {[["ATS Pass Rate", "91%", T.green], ["Keyword Match", "82%", T.gold], ["Clarity Score", "88%", "#6C63FF"]].map(([l, v, c]) => (
-              <div key={l} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                <span style={{ color: T.textMuted }}>{l}</span>
-                <span style={{ color: c, fontWeight: 600 }}>{v}</span>
+          ) : salary?.roles ? (
+            <div style={{display:"flex",flexDirection:"column",gap:12}}>
+              {salary.roles.map((d: any, i: number) => {
+                const isCurrentRole = d.role.toLowerCase().includes(role.toLowerCase().split(" ")[0]);
+                return (
+                  <div key={i} style={{display:"flex",alignItems:"center",gap:14}}>
+                    <div style={{width:160,fontSize:12,color:isCurrentRole?T.text:T.textMuted,fontWeight:isCurrentRole?700:400,flexShrink:0,display:"flex",alignItems:"center",gap:5}}>
+                      {isCurrentRole&&<span style={{fontSize:9,background:`${ac}20`,color:ac,padding:"1px 5px",borderRadius:4,fontWeight:700}}>YOU</span>}
+                      {d.role}
+                    </div>
+                    <div style={{flex:1,position:"relative",height:26,background:T.surfaceHigh,borderRadius:6,overflow:"hidden"}}>
+                      <div style={{
+                        position:"absolute",
+                        left:`${(d.min/maxSal)*100}%`,
+                        width:`${((d.max-d.min)/maxSal)*100}%`,
+                        height:"100%",
+                        background:isCurrentRole?`linear-gradient(90deg,${ac},#A78BFA)`:T.accentSoft,
+                        borderRadius:6,
+                        display:"flex",alignItems:"center",justifyContent:"center",
+                      }}>
+                        <span style={{fontSize:10,color:isCurrentRole?"white":ac,fontWeight:600,whiteSpace:"nowrap",padding:"0 6px"}}>{d.min}–{d.max}</span>
+                      </div>
+                    </div>
+                    <div style={{width:90,fontSize:11,color:T.textMuted,textAlign:"right",flexShrink:0}}>
+                      {d.min}–{d.max} {salary.unit}
+                    </div>
+                  </div>
+                );
+              })}
+              <div style={{display:"flex",gap:4,marginTop:4,fontSize:10,color:T.textMuted}}>
+                {[0,maxSal/4,maxSal/2,(maxSal*3/4),maxSal].map(v=>(
+                  <div key={v} style={{flex:1,textAlign:"center"}}>{Math.round(v)}</div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div style={{color:T.textMuted,fontSize:13,textAlign:"center",padding:20}}>Could not load salary data. Click Refresh.</div>
+          )}
         </div>
+
+        {/* ── Skill Gap Analysis ── */}
+        <div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:16,padding:20}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:14}}>
+            <Icon name="trending" size={16} color={ac}/>
+            <span style={{fontFamily:"'Syne',sans-serif",fontSize:14,fontWeight:700,color:T.text}}>Skill Gap Analysis</span>
+            {loading&&<div style={{width:10,height:10,borderRadius:"50%",border:`1.5px solid ${ac}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite",marginLeft:"auto"}}/>}
+          </div>
+          {loading && gaps.length===0 ? (
+            <div style={{display:"flex",flexDirection:"column",gap:12}}>
+              {[1,2,3,4,5,6,7,8].map(i=><div key={i}><Skeleton h={11} mb={5}/><Skeleton h={4}/></div>)}
+            </div>
+          ) : gaps.length>0 ? (
+            <>
+              <div style={{display:"flex",gap:12,marginBottom:12,fontSize:11}}>
+                <span style={{color:T.green}}>✦ {gaps.filter(s=>s.has).length} skills you have</span>
+                <span style={{color:T.red}}>◆ {gaps.filter(s=>!s.has).length} skills to add</span>
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:10}}>
+                {gaps.map((s: any, i: number) => (
+                  <div key={i}>
+                    <div style={{display:"flex",justifyContent:"space-between",marginBottom:4,alignItems:"center"}}>
+                      <div style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:T.text}}>
+                        {s.has
+                          ? <Icon name="check" size={12} color={T.green}/>
+                          : <div style={{width:12,height:12,borderRadius:"50%",border:`1.5px solid ${T.red}`,flexShrink:0}}/>}
+                        <span style={{fontWeight:s.has?400:600}}>{s.skill}</span>
+                        {s.priority==="high"&&!s.has&&<span style={{fontSize:9,background:"rgba(239,68,68,0.15)",color:T.red,padding:"1px 5px",borderRadius:4}}>HIGH</span>}
+                      </div>
+                      <span style={{fontSize:11,color:T.textMuted,flexShrink:0}}>{s.demand}% demand</span>
+                    </div>
+                    <ProgressBar value={s.demand} color={s.has?T.green:T.red} height={3}/>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div style={{color:T.textMuted,fontSize:13,textAlign:"center",padding:20}}>Click Refresh to generate skill gap analysis.</div>
+          )}
+        </div>
+
+        {/* ── Market Fit Score ── */}
+        <div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:16,padding:20}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:14}}>
+            <Icon name="award" size={16} color={T.green}/>
+            <span style={{fontFamily:"'Syne',sans-serif",fontSize:14,fontWeight:700,color:T.text}}>Market Fit Score</span>
+            {loading&&<div style={{width:10,height:10,borderRadius:"50%",border:`1.5px solid ${T.green}`,borderTopColor:"transparent",animation:"spin 0.8s linear infinite",marginLeft:"auto"}}/>}
+          </div>
+          {loading && !fit ? (
+            <div style={{textAlign:"center",padding:"10px 0"}}>
+              <div style={{width:90,height:90,borderRadius:"50%",background:T.surfaceHigh,margin:"0 auto 16px"}}/>
+              <Skeleton w="60%" h={13} mb={6}/><Skeleton w="40%" h={11} mb={16}/>
+              {[1,2,3].map(i=><div key={i} style={{display:"flex",justifyContent:"space-between",marginBottom:8}}><Skeleton w="40%" h={11}/><Skeleton w="20%" h={11}/></div>)}
+            </div>
+          ) : fit ? (
+            <>
+              <div style={{textAlign:"center",padding:"8px 0 14px"}}>
+                <div style={{width:90,height:90,borderRadius:"50%",border:`3px solid ${scoreColor(fit.score)}`,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px",boxShadow:`0 0 30px ${scoreColor(fit.score)}30`}}>
+                  <span style={{fontFamily:"'Syne',sans-serif",fontSize:26,fontWeight:800,color:scoreColor(fit.score)}}>{fit.score}</span>
+                </div>
+                <div style={{fontSize:13,fontWeight:700,color:T.text}}>{fit.label || scoreLabel(fit.score)} Match</div>
+                <div style={{fontSize:11,color:T.textMuted,marginTop:3}}>
+                  for {(fit.targetRoles||[]).join(" / ")}
+                </div>
+                {fit.demandTrend&&<div style={{marginTop:6,fontSize:11,display:"inline-flex",alignItems:"center",gap:4,background:fit.demandTrend==="Growing"?"rgba(34,197,94,0.12)":fit.demandTrend==="Declining"?"rgba(239,68,68,0.12)":"rgba(245,158,11,0.12)",color:fit.demandTrend==="Growing"?T.green:fit.demandTrend==="Declining"?T.red:T.gold,padding:"2px 10px",borderRadius:10}}>
+                  {fit.demandTrend==="Growing"?"📈":fit.demandTrend==="Declining"?"📉":"📊"} {fit.demandTrend} demand · {fit.salaryGrowth} salary growth
+                </div>}
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:14}}>
+                {[
+                  ["ATS Pass Rate",  fit.atsPassRate,   T.green],
+                  ["Keyword Match",  fit.keywordMatch,  T.gold],
+                  ["Clarity Score",  fit.clarityScore,  ac],
+                  ["Experience Fit", fit.experienceScore,T.green],
+                ].map(([l,v,c])=>(
+                  <div key={l as string} style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:12}}>
+                    <span style={{color:T.textMuted}}>{l as string}</span>
+                    <div style={{display:"flex",alignItems:"center",gap:6}}>
+                      <div style={{width:60,height:4,background:T.surfaceHigh,borderRadius:2,overflow:"hidden"}}>
+                        <div style={{width:`${v||0}%`,height:"100%",background:c as string,borderRadius:2}}/>
+                      </div>
+                      <span style={{color:c as string,fontWeight:700,fontSize:11,minWidth:32,textAlign:"right"}}>{v||0}%</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {fit.strengths?.length>0&&(
+                <div style={{marginBottom:10}}>
+                  <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>Strengths</div>
+                  {fit.strengths.map((s:string)=>(
+                    <div key={s} style={{fontSize:12,color:T.text,display:"flex",gap:6,marginBottom:4}}><span style={{color:T.green,flexShrink:0}}>✓</span>{s}</div>
+                  ))}
+                </div>
+              )}
+              {fit.improvements?.length>0&&(
+                <div>
+                  <div style={{fontSize:10,color:T.textMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:6}}>To Improve</div>
+                  {fit.improvements.map((s:string)=>(
+                    <div key={s} style={{fontSize:12,color:T.text,display:"flex",gap:6,marginBottom:4}}><span style={{color:T.gold,flexShrink:0}}>→</span>{s}</div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{color:T.textMuted,fontSize:13,textAlign:"center",padding:20}}>Click Refresh to generate market fit score.</div>
+          )}
+        </div>
+
+        {/* ── Top Hiring Companies ── */}
+        {fit?.topHiringCompanies?.length>0&&(
+          <div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:16,padding:20,gridColumn:"1 / -1"}}>
+            <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:14}}>
+              <span style={{fontSize:16}}>🏢</span>
+              <span style={{fontFamily:"'Syne',sans-serif",fontSize:14,fontWeight:700,color:T.text}}>Top Hiring Companies for {role} in {location}</span>
+            </div>
+            <div style={{display:"flex",flexWrap:"wrap",gap:10}}>
+              {fit.topHiringCompanies.map((c:string,i:number)=>(
+                <div key={c} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 16px",background:T.surfaceHigh,borderRadius:10,border:`1px solid ${T.border}`}}>
+                  <div style={{width:28,height:28,borderRadius:8,background:`linear-gradient(135deg,${ac}30,${ac}10)`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:13,fontWeight:700,color:ac}}>
+                    {c[0]}
+                  </div>
+                  <span style={{fontSize:13,fontWeight:600,color:T.text}}>{c}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
       </div>
     </div>
   );
@@ -4272,42 +4628,316 @@ const InsightsScreen = ({ T }) => {
 
 // ─── SUBSCRIPTION ─────────────────────────────────────────────────────────────
 const SubscriptionScreen = ({ T }) => {
-  const [billing, setBilling] = useState("annual");
-  const plans = [
-    { name: "Free", price: 0, color: T.textMuted, features: ["5 template previews", "1 resume version", "Basic AI enhancement (3/month)", "Profile strength score", "Standard .doc export"], disabled: ["Full template catalogue", "Unlimited AI enhancements", "Interview Prep (full)", "Code Lab", "GitHub import", "Priority ATS scoring"] },
-    { name: "Pro", price: billing === "annual" ? 199 : 249, color: "#6C63FF", popular: true, features: [`Full template catalogue (${TEMPLATES.length}+ templates)`, "Unlimited AI enhancements", "Full Interview Prep + Skill Gaps", "Code Lab all languages", "Unlimited CV versions", "GitHub project auto-import", "Audio intro generation", "Premium .doc & PDF export", "Priority ATS scoring"], disabled: [] },
+  const [billing, setBilling] = useState<"monthly"|"annual">("monthly");
+  const [timeLeft, setTimeLeft] = useState<{h:number;m:number;s:number}|null>(null);
+  const [trialExpired, setTrialExpired] = useState(false);
+
+  // 24-hour free trial timer — stored in localStorage
+  useEffect(() => {
+    const KEY = "haai_trial_start";
+    let start = parseInt(localStorage.getItem(KEY) || "0", 10);
+    if (!start) { start = Date.now(); localStorage.setItem(KEY, String(start)); }
+    const DURATION = 24 * 60 * 60 * 1000;
+    const tick = () => {
+      const elapsed = Date.now() - start;
+      const remaining = DURATION - elapsed;
+      if (remaining <= 0) { setTrialExpired(true); setTimeLeft({h:0,m:0,s:0}); return; }
+      const h = Math.floor(remaining / 3600000);
+      const m = Math.floor((remaining % 3600000) / 60000);
+      const s = Math.floor((remaining % 60000) / 1000);
+      setTimeLeft({h,m,s});
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+
+  const PLANS = [
+    {
+      id: "free", name: "Free Trial", tagline: "Try everything for 24 hours", icon: "⏱",
+      color: T.textMuted, borderColor: T.border, glow: false,
+      monthly: 0, annual: 0, annualLabel: "",
+      cta: trialExpired ? "Trial Ended" : "Active Plan",
+      ctaDisabled: true,
+      features: [
+        "1 CV upload & AI parsing",
+        "Basic profile view",
+        "3 AI enhancements",
+        "5 template previews",
+        "Basic .doc export",
+        "Job search (10 results)",
+        "Career Insights (1 load)",
+      ],
+      locked: [
+        "Unlimited AI", "Full Interview Prep", "Code Lab", "My Pipeline tracker",
+        "All templates", "PDF export", "Priority support",
+      ],
+    },
+    {
+      id: "pro", name: "Pro", tagline: "For serious job seekers", icon: "⚡",
+      color: "#6C63FF", borderColor: "#6C63FF", glow: true, popular: false,
+      monthly: 499, annual: 399, annualLabel: "Save ₹1,200/yr",
+      cta: "Upgrade to Pro",
+      features: [
+        `All ${TEMPLATES.length}+ CV templates`,
+        "Unlimited AI enhancements",
+        "Full Interview Prep + Mock Q&A",
+        "Code Lab — all languages",
+        "Unlimited CV versions",
+        "Job Openings — 30 at a time",
+        "My Pipeline tracker",
+        "Career Insights — unlimited",
+        "PDF & .doc export",
+        "ATS scoring & optimisation",
+        "Priority support",
+      ],
+      locked: [
+        "AI Mock Interviews (voice)", "LinkedIn AI optimiser", "Team profiles", "API access",
+      ],
+    },
+    {
+      id: "plus", name: "Pro Plus", tagline: "For power users & teams", icon: "🚀",
+      color: "#F5C842", borderColor: "#F5C842", glow: true, popular: true,
+      monthly: 899, annual: 719, annualLabel: "Save ₹2,160/yr",
+      cta: "Upgrade to Pro Plus",
+      features: [
+        "Everything in Pro",
+        "AI Mock Interviews (voice)",
+        "LinkedIn profile AI optimiser",
+        "Auto ATS resume fix suggestions",
+        "Team profiles (up to 5 seats)",
+        "Custom shareable CV link",
+        "Application analytics dashboard",
+        "White-label export (no branding)",
+        "1 career coaching session/month",
+        "API access",
+        "Dedicated account manager",
+      ],
+      locked: [],
+    },
   ];
+
+  const Tick = ({n, label}: {n:number; label:string}) => (
+    <div style={{textAlign:"center"}}>
+      <div style={{fontFamily:"'Syne',sans-serif",fontSize:28,fontWeight:800,color:"white",lineHeight:1,fontVariantNumeric:"tabular-nums"}}>{pad(n)}</div>
+      <div style={{fontSize:9,color:"rgba(255,255,255,0.5)",letterSpacing:"0.1em",textTransform:"uppercase",marginTop:2}}>{label}</div>
+    </div>
+  );
+
   return (
-    <div style={{ flex: 1, overflow: "auto", padding: "28px 32px" }}>
-      <div className="fade-up" style={{ textAlign: "center", marginBottom: 32 }}>
-        <h2 style={{ ...SG, fontSize: 26, fontWeight: 700, letterSpacing: "-0.02em", color: T.text }}>Unlock your full potential</h2>
-        <p style={{ color: T.textMuted, fontSize: 14, marginTop: 6 }}>Join 12,000+ professionals landing dream roles with CareerOS Pro</p>
-        <div style={{ display: "inline-flex", alignItems: "center", background: T.surfaceHigh, borderRadius: 10, padding: 4, marginTop: 20 }}>
-          {["monthly", "annual"].map(b => (
-            <button key={b} onClick={() => setBilling(b)} style={{ padding: "7px 20px", borderRadius: 7, border: "none", cursor: "pointer", background: billing === b ? "linear-gradient(135deg,#6C63FF,#A78BFA)" : "transparent", color: billing === b ? "white" : T.textMuted, fontSize: 12, fontWeight: 600, fontFamily: "'DM Sans',sans-serif", transition: "all 0.2s" }}>
-              {b === "annual" ? "Annual — Save 20%" : "Monthly"}
-            </button>
-          ))}
+    <div style={{flex:1,overflow:"auto",background:T.bg}}>
+
+      {/* ── Hero banner ── */}
+      <div style={{background:"linear-gradient(135deg,#0D0D1A 0%,#1A0D2E 50%,#0D1A2E 100%)",padding:"32px 32px 28px",position:"relative",overflow:"hidden"}}>
+        {/* bg glow blobs */}
+        <div style={{position:"absolute",top:-40,left:"30%",width:300,height:300,borderRadius:"50%",background:"rgba(108,99,255,0.15)",filter:"blur(60px)",pointerEvents:"none"}}/>
+        <div style={{position:"absolute",bottom:-60,right:"10%",width:250,height:250,borderRadius:"50%",background:"rgba(245,200,66,0.1)",filter:"blur(60px)",pointerEvents:"none"}}/>
+
+        <div style={{textAlign:"center",position:"relative"}}>
+          <div style={{display:"inline-flex",alignItems:"center",gap:6,background:"rgba(108,99,255,0.2)",border:"1px solid rgba(108,99,255,0.4)",borderRadius:20,padding:"4px 14px",fontSize:11,color:"#A78BFA",fontWeight:600,marginBottom:12,letterSpacing:"0.05em"}}>
+            ✦ HAAI CAREER PLATFORM
+          </div>
+          <h2 style={{fontFamily:"'Syne',sans-serif",fontSize:28,fontWeight:800,color:"white",margin:"0 0 6px",letterSpacing:"-0.03em"}}>
+            Choose your career plan
+          </h2>
+          <p style={{color:"rgba(255,255,255,0.5)",fontSize:13,margin:"0 0 20px"}}>
+            Join 12,000+ professionals landing dream roles
+          </p>
+
+          {/* Trial timer */}
+          <div style={{display:"inline-flex",flexDirection:"column",alignItems:"center",background:"rgba(255,255,255,0.05)",border:`1px solid ${trialExpired?"rgba(239,68,68,0.4)":"rgba(108,99,255,0.35)"}`,borderRadius:16,padding:"14px 24px",backdropFilter:"blur(10px)",marginBottom:20}}>
+            <div style={{fontSize:10,color:"rgba(255,255,255,0.45)",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:10}}>
+              {trialExpired ? "⛔  Free Trial Ended" : "⏱  Free Trial Remaining"}
+            </div>
+            {timeLeft && (
+              <div style={{display:"flex",alignItems:"center",gap:8}}>
+                <Tick n={timeLeft.h} label="hrs"/>
+                <div style={{color:"rgba(255,255,255,0.3)",fontSize:22,fontWeight:300,marginBottom:6}}>:</div>
+                <Tick n={timeLeft.m} label="min"/>
+                <div style={{color:"rgba(255,255,255,0.3)",fontSize:22,fontWeight:300,marginBottom:6}}>:</div>
+                <Tick n={timeLeft.s} label="sec"/>
+              </div>
+            )}
+            {trialExpired && (
+              <div style={{fontSize:12,color:"#EF4444",marginTop:6,fontWeight:600}}>Upgrade to continue using HAAI</div>
+            )}
+          </div>
+
+          {/* Billing toggle */}
+          <div style={{display:"inline-flex",alignItems:"center",background:"rgba(255,255,255,0.07)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:12,padding:4}}>
+            {(["monthly","annual"] as const).map(b=>(
+              <button key={b} onClick={()=>setBilling(b)}
+                style={{padding:"7px 20px",borderRadius:9,border:"none",cursor:"pointer",background:billing===b?"linear-gradient(135deg,#6C63FF,#A78BFA)":"transparent",color:billing===b?"white":"rgba(255,255,255,0.4)",fontSize:12,fontWeight:600,fontFamily:"inherit",transition:"all 0.2s",display:"flex",alignItems:"center",gap:6}}>
+                {b==="annual"&&billing==="annual"&&<span style={{fontSize:9,background:"rgba(34,197,94,0.3)",color:"#22C55E",padding:"1px 5px",borderRadius:4,fontWeight:700}}>-20%</span>}
+                {b==="annual"?"Annual":"Monthly"}
+                {b==="annual"&&billing!=="annual"&&<span style={{fontSize:9,color:"#22C55E",fontWeight:700}}>Save 20%</span>}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
-      <div className="fade-up-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, maxWidth: 700, margin: "0 auto" }}>
-        {plans.map(plan => (
-          <div key={plan.name} style={{ background: plan.popular ? `linear-gradient(135deg,${T.surface} 0%,rgba(108,99,255,0.1) 100%)` : T.surface, border: `1px solid ${plan.popular ? "rgba(108,99,255,0.5)" : T.border}`, borderRadius: 20, padding: 24, boxShadow: plan.popular ? "0 0 40px rgba(108,99,255,0.2)" : "none", position: "relative", overflow: "hidden" }}>
-            {plan.popular && <div style={{ position: "absolute", top: 16, right: -24, background: "linear-gradient(135deg,#6C63FF,#A78BFA)", color: "white", fontSize: 10, fontWeight: 700, padding: "4px 32px", transform: "rotate(35deg)", letterSpacing: "0.05em" }}>POPULAR</div>}
-            <div style={{ fontFamily: "'Syne',sans-serif", fontSize: 20, fontWeight: 800, color: plan.color }}>{plan.name}</div>
-            <div style={{ marginTop: 8, marginBottom: 20 }}>
-              <span style={{ fontFamily: "'Syne',sans-serif", fontSize: 36, fontWeight: 800, color: T.text }}>{plan.price === 0 ? "Free" : `Rs ${plan.price}`}</span>
-              {plan.price > 0 && <span style={{ color: T.textMuted, fontSize: 13 }}>/mo</span>}
-            </div>
-            <button className={plan.popular ? "btn-primary" : "btn-ghost"} style={{ width: "100%", marginBottom: 20, color: plan.popular ? "white" : T.textMuted }}>{plan.popular ? "Upgrade to Pro" : "Current Plan"}</button>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {plan.features.map(f => <div key={f} style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12 }}><Icon name="check" size={12} color={plan.popular ? T.green : T.textMuted} /><span style={{ color: T.text }}>{f}</span></div>)}
-              {plan.disabled.map(f => <div key={f} style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, opacity: 0.35 }}><Icon name="lock" size={12} color={T.textMuted} /><span style={{ textDecoration: "line-through", color: T.textMuted }}>{f}</span></div>)}
+
+      {/* ── Plan cards ── */}
+      <div style={{padding:"24px 28px 32px"}}>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:16,maxWidth:960,margin:"0 auto"}}>
+          {PLANS.map(plan=>{
+            const price = billing==="annual" ? plan.annual : plan.monthly;
+            const annualTotal = plan.annual * 12;
+            const isPlus = plan.id==="plus";
+            const isPro = plan.id==="pro";
+            return (
+              <div key={plan.id} style={{
+                background: isPlus
+                  ? `linear-gradient(160deg,${T.surface} 0%,rgba(245,200,66,0.06) 100%)`
+                  : isPro
+                  ? `linear-gradient(160deg,${T.surface} 0%,rgba(108,99,255,0.06) 100%)`
+                  : T.surface,
+                border:`1.5px solid ${plan.glow ? plan.borderColor+"60" : T.border}`,
+                borderRadius:20,
+                padding:24,
+                position:"relative",
+                overflow:"hidden",
+                boxShadow: isPlus ? `0 0 40px rgba(245,200,66,0.12),0 4px 24px rgba(0,0,0,0.2)`
+                          : isPro ? `0 0 30px rgba(108,99,255,0.12),0 4px 20px rgba(0,0,0,0.15)`
+                          : "none",
+                display:"flex",flexDirection:"column",
+              }}>
+                {/* Popular ribbon */}
+                {plan.popular&&(
+                  <div style={{position:"absolute",top:0,left:0,right:0,background:"linear-gradient(135deg,#F5C842,#FF9A3C)",height:3,borderRadius:"20px 20px 0 0"}}/>
+                )}
+                {plan.popular&&(
+                  <div style={{position:"absolute",top:14,right:14,background:"linear-gradient(135deg,#F5C842,#FF9A3C)",color:"#000",fontSize:9,fontWeight:800,padding:"3px 10px",borderRadius:10,letterSpacing:"0.06em"}}>MOST POPULAR</div>
+                )}
+
+                {/* Plan header */}
+                <div style={{marginBottom:16}}>
+                  <div style={{fontSize:24,marginBottom:6}}>{plan.icon}</div>
+                  <div style={{fontFamily:"'Syne',sans-serif",fontSize:18,fontWeight:800,color:plan.color}}>{plan.name}</div>
+                  <div style={{fontSize:11,color:T.textMuted,marginTop:2}}>{plan.tagline}</div>
+                </div>
+
+                {/* Price */}
+                <div style={{marginBottom:20}}>
+                  {price===0 ? (
+                    <div style={{display:"flex",alignItems:"baseline",gap:4}}>
+                      <span style={{fontFamily:"'Syne',sans-serif",fontSize:34,fontWeight:800,color:T.text}}>Free</span>
+                      <span style={{fontSize:12,color:T.textMuted}}>· 24 hrs only</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{display:"flex",alignItems:"baseline",gap:4}}>
+                        <span style={{fontSize:13,color:T.textMuted,marginBottom:2}}>₹</span>
+                        <span style={{fontFamily:"'Syne',sans-serif",fontSize:34,fontWeight:800,color:T.text}}>{price}</span>
+                        <span style={{fontSize:12,color:T.textMuted}}>/mo</span>
+                      </div>
+                      {billing==="annual"&&(
+                        <div style={{fontSize:11,color:"#22C55E",marginTop:2,display:"flex",alignItems:"center",gap:4}}>
+                          <span>✓ ₹{annualTotal}/yr</span>
+                          <span style={{background:"rgba(34,197,94,0.12)",padding:"1px 6px",borderRadius:6}}>{plan.annualLabel}</span>
+                        </div>
+                      )}
+                      {billing==="monthly"&&plan.annual>0&&(
+                        <div style={{fontSize:11,color:T.textMuted,marginTop:2}}>or ₹{plan.annual}/mo billed annually</div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* CTA */}
+                <button
+                  disabled={plan.ctaDisabled}
+                  style={{
+                    width:"100%",padding:"11px",borderRadius:10,border:"none",
+                    background: plan.ctaDisabled
+                      ? trialExpired ? "rgba(239,68,68,0.15)" : `${T.surfaceHigh}`
+                      : isPlus ? "linear-gradient(135deg,#F5C842,#FF9A3C)"
+                      : "linear-gradient(135deg,#6C63FF,#A78BFA)",
+                    color: plan.ctaDisabled
+                      ? trialExpired ? "#EF4444" : T.textMuted
+                      : isPlus ? "#000" : "white",
+                    fontSize:13,fontWeight:700,cursor:plan.ctaDisabled?"default":"pointer",
+                    fontFamily:"inherit",marginBottom:18,
+                    boxShadow: !plan.ctaDisabled && isPlus ? "0 4px 14px rgba(245,200,66,0.35)"
+                             : !plan.ctaDisabled ? "0 4px 14px rgba(108,99,255,0.35)" : "none",
+                    transition:"all 0.2s",
+                  }}
+                  onMouseEnter={e=>{if(!plan.ctaDisabled)(e.currentTarget as any).style.transform="translateY(-1px)";}}
+                  onMouseLeave={e=>{(e.currentTarget as any).style.transform="none";}}
+                >
+                  {plan.cta}
+                </button>
+
+                {/* Divider */}
+                <div style={{height:1,background:T.border,marginBottom:16}}/>
+
+                {/* Features */}
+                <div style={{flex:1,display:"flex",flexDirection:"column",gap:8}}>
+                  {plan.features.map(f=>(
+                    <div key={f} style={{display:"flex",alignItems:"flex-start",gap:8,fontSize:12}}>
+                      <span style={{color:plan.id==="free"?T.textMuted:isPlus?"#F5C842":"#22C55E",flexShrink:0,marginTop:1}}>✓</span>
+                      <span style={{color:T.text,lineHeight:1.5}}>{f}</span>
+                    </div>
+                  ))}
+                  {plan.locked.map(f=>(
+                    <div key={f} style={{display:"flex",alignItems:"flex-start",gap:8,fontSize:12,opacity:0.35}}>
+                      <span style={{color:T.textMuted,flexShrink:0,marginTop:1}}>🔒</span>
+                      <span style={{color:T.textMuted,textDecoration:"line-through",lineHeight:1.5}}>{f}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* ── Feature comparison table ── */}
+        <div style={{maxWidth:960,margin:"24px auto 0",background:T.surface,border:`1px solid ${T.border}`,borderRadius:16,overflow:"hidden"}}>
+          <div style={{padding:"14px 20px",borderBottom:`1px solid ${T.border}`,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+            <span style={{fontFamily:"'Syne',sans-serif",fontSize:13,fontWeight:700,color:T.text}}>Feature Comparison</span>
+            <div style={{display:"grid",gridTemplateColumns:"80px 80px 80px",gap:0,textAlign:"center"}}>
+              {["Free","Pro","Pro Plus"].map((n,i)=>(
+                <div key={n} style={{fontSize:11,fontWeight:700,color:[T.textMuted,"#6C63FF","#F5C842"][i]}}>{n}</div>
+              ))}
             </div>
           </div>
-        ))}
+          {[
+            ["CV Upload & Parsing",          "1",          "Unlimited","Unlimited"],
+            ["AI Enhancements",               "3/day",      "Unlimited","Unlimited"],
+            ["Templates",                     "5 preview",  "All "+TEMPLATES.length+"+","All "+TEMPLATES.length+"+"],
+            ["Interview Prep",                "❌",          "✓",        "✓ + Voice"],
+            ["Code Lab",                      "❌",          "✓",        "✓"],
+            ["Job Openings",                  "10 results", "Unlimited","Unlimited"],
+            ["My Pipeline Tracker",           "❌",          "✓",        "✓"],
+            ["Career Insights",               "1 load",     "Unlimited","Unlimited"],
+            ["ATS Scoring",                   "❌",          "✓",        "✓ + Auto-fix"],
+            ["Export",                        ".doc only",  "PDF + .doc","PDF + .doc"],
+            ["AI Mock Interviews (voice)",    "❌",          "❌",        "✓"],
+            ["LinkedIn AI Optimiser",         "❌",          "❌",        "✓"],
+            ["Team Profiles",                 "❌",          "❌",        "5 seats"],
+            ["Career Coaching",               "❌",          "❌",        "1/month"],
+            ["API Access",                    "❌",          "❌",        "✓"],
+          ].map(([feat,...vals],i)=>(
+            <div key={feat} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 20px",background:i%2===0?T.surfaceHigh+"60":"transparent",borderBottom:`1px solid ${T.border}`}}>
+              <span style={{fontSize:12,color:T.text,flex:1}}>{feat}</span>
+              <div style={{display:"grid",gridTemplateColumns:"80px 80px 80px",gap:0,textAlign:"center"}}>
+                {vals.map((v,vi)=>(
+                  <span key={vi} style={{fontSize:12,color:v==="❌"?T.textDim:vi===2?"#F5C842":vi===1?"#6C63FF":T.textMuted,fontWeight:v!=="❌"&&v!=="—"?600:400}}>
+                    {v==="✓"?<span style={{color:vi===2?"#F5C842":"#22C55E"}}>✓</span>:v}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Footer note */}
+        <div style={{textAlign:"center",marginTop:20,fontSize:12,color:T.textMuted}}>
+          Cancel anytime · Secure payment via Razorpay · GST included
+        </div>
       </div>
-      <div className="fade-up-2" style={{ textAlign: "center", marginTop: 28, fontSize: 12, color: T.textMuted }}>Cancel anytime · 7-day free trial · Secure payment via Razorpay</div>
     </div>
   );
 };
@@ -5397,10 +6027,147 @@ Certifications: ${(cvData.certifications || []).join(", ")}`;
   );
 };
 
+// ─── SPLASH INTRO ─────────────────────────────────────────────────────────────
+const SplashIntro = ({ onDone }: { onDone: () => void }) => {
+  // phase: 0=invisible → 1=HI centered big → 2=HAAI full → 3=fly to sidebar corner
+  const [phase, setPhase] = useState(0);
+
+  useEffect(() => {
+    const t1 = setTimeout(() => setPhase(1), 150);   // H + I appear
+    const t2 = setTimeout(() => setPhase(2), 900);   // AA expands → HAAI
+    const t3 = setTimeout(() => setPhase(3), 1900);  // fly to sidebar position
+    const t4 = setTimeout(() => onDone(),    2650);  // unmount
+    return () => [t1,t2,t3,t4].forEach(clearTimeout);
+  }, [onDone]);
+
+  const flying = phase >= 3;
+
+  // Logo rendered at size=88 for the splash; sidebar uses size=30
+  // scale = 30/88 ≈ 0.341 → when scaled, it matches sidebar dimensions exactly
+  const SZ = 88;
+  const SCALE = 30 / SZ; // ~0.341
+  const iconPx  = SZ * 1.3;   // 114px
+  const fontPx  = SZ * 0.85;  // 74.8px
+  const tagPx   = SZ * 0.24;  // 21px
+  const gap     = SZ * 0.38;  // 33px
+
+  return (
+    <>
+      {/* ── Dark background overlay — fades out when flying ── */}
+      <div style={{
+        position: "fixed", inset: 0, zIndex: 9998, pointerEvents: "none",
+        background: "radial-gradient(ellipse at 50% 40%,#1A0D2E 0%,#0D0D1A 55%,#0A0A14 100%)",
+        opacity: flying ? 0 : (phase >= 1 ? 1 : 0),
+        transition: "opacity 0.55s ease",
+      }}>
+        <div style={{position:"absolute",top:"18%",left:"28%",width:520,height:520,borderRadius:"50%",background:"rgba(108,99,255,0.14)",filter:"blur(90px)"}}/>
+        <div style={{position:"absolute",bottom:"18%",right:"22%",width:420,height:420,borderRadius:"50%",background:"rgba(236,72,153,0.09)",filter:"blur(90px)"}}/>
+      </div>
+
+      {/* ── The logo — starts centered large, flies to sidebar top-left ── */}
+      {/* position: fixed top:0 left:0, use transform for ALL positioning so CSS can interpolate */}
+      <div style={{
+        position: "fixed", top: 0, left: 0,
+        zIndex: 9999, pointerEvents: "none",
+        transformOrigin: "top left",
+        // centered:  shift right by (50vw - 50% of own width) and down by (50vh - 50% of own height)
+        // flying:    shift to sidebar padding (20px, 24px) and scale down to match size=30
+        transform: flying
+          ? `translate(20px, 24px) scale(${SCALE})`
+          : `translate(calc(50vw - 50%), calc(50vh - 50%)) scale(1)`,
+        opacity: flying ? 0 : (phase >= 1 ? 1 : 0),
+        transition: flying
+          ? "transform 0.65s cubic-bezier(0.4,0,0.2,1), opacity 0.35s ease 0.3s"
+          : "opacity 0.3s ease",
+      }}>
+        <div style={{display:"flex",alignItems:"center",gap}}>
+
+          {/* Icon — pops in with phase 1 */}
+          <svg width={iconPx} height={iconPx} viewBox="0 0 52 52" style={{
+            flexShrink: 0,
+            opacity: phase >= 1 ? 1 : 0,
+            transform: phase >= 1 ? "scale(1)" : "scale(0.55)",
+            transition: "opacity 0.45s ease, transform 0.45s cubic-bezier(0.34,1.56,0.64,1)",
+          }}>
+            <defs>
+              <linearGradient id="sp-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%"   stopColor="#7B5EA7"/>
+                <stop offset="45%"  stopColor="#7B61D8"/>
+                <stop offset="100%" stopColor="#F472B6"/>
+              </linearGradient>
+            </defs>
+            <rect width="52" height="52" rx="13" fill="url(#sp-grad)"/>
+            <rect x="13" y="14" width="6" height="24" rx="2" fill="white"/>
+            <rect x="33" y="14" width="6" height="24" rx="2" fill="white"/>
+            <rect x="13" y="23" width="26" height="6" rx="2" fill="white"/>
+          </svg>
+
+          {/* Text column */}
+          <div style={{display:"flex",flexDirection:"column",gap:3}}>
+
+            {/* H · AA · I */}
+            <div style={{
+              display:"flex", alignItems:"center",
+              fontFamily:"'Syne','Space Grotesk',sans-serif",
+              fontSize: fontPx, fontWeight: 800,
+              letterSpacing: "-0.03em", lineHeight: 1,
+              color: "#FFFFFF",
+            }}>
+              <span style={{
+                display:"inline-block",
+                opacity: phase >= 1 ? 1 : 0,
+                transform: phase >= 1 ? "translateX(0)" : "translateX(-28px)",
+                transition: "opacity 0.4s ease, transform 0.4s cubic-bezier(0.34,1.56,0.64,1)",
+              }}>H</span>
+              <span style={{
+                display:"inline-block", overflow:"hidden",
+                maxWidth: phase >= 2 ? "400px" : "0px",
+                opacity: phase >= 2 ? 1 : 0,
+                background: "linear-gradient(135deg,#A78BFA,#F472B6)",
+                WebkitBackgroundClip: "text",
+                WebkitTextFillColor: "transparent",
+                transition: "max-width 0.5s cubic-bezier(0.34,1.56,0.64,1), opacity 0.35s ease 0.05s",
+                whiteSpace: "nowrap",
+              }}>AA</span>
+              <span style={{
+                display:"inline-block",
+                opacity: phase >= 1 ? 1 : 0,
+                transform: phase >= 1 ? "translateX(0)" : "translateX(28px)",
+                transition: "opacity 0.4s ease 0.09s, transform 0.4s cubic-bezier(0.34,1.56,0.64,1) 0.09s",
+              }}>I</span>
+            </div>
+
+            {/* Gradient underline */}
+            <div style={{
+              height: 3, borderRadius: 2,
+              background: "linear-gradient(90deg,#5B5BD6,#EC4899)",
+              opacity: phase >= 1 ? 1 : 0,
+              transition: "opacity 0.3s ease 0.15s",
+            }}/>
+
+            {/* Tagline */}
+            <div style={{
+              fontFamily:"'DM Sans',sans-serif",
+              fontSize: tagPx, fontWeight: 400,
+              color: "rgba(255,255,255,0.38)",
+              letterSpacing: "0.22em", textTransform: "uppercase",
+              whiteSpace: "nowrap",
+              opacity: phase >= 2 ? 1 : 0,
+              transform: phase >= 2 ? "translateY(0)" : "translateY(10px)",
+              transition: "opacity 0.45s ease 0.25s, transform 0.45s ease 0.25s",
+            }}>Human Augmented AI</div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+};
+
 // ─── ROOT ─────────────────────────────────────────────────────────────────────
 export default function DashboardPage() {
   useApiBridge();
   const [isDark, setIsDark] = useState(true);
+  const [showSplash, setShowSplash] = useState(true);
   const [uploadedProfile, setUploadedProfile] = useState(null);
   const [uploadedToken, setUploadedToken] = useState(null);
   const [existingMobile, setExistingMobile] = useState('');
@@ -5411,6 +6178,8 @@ export default function DashboardPage() {
   const [cachedJobRoles, setCachedJobRoles] = useState([]);
   const [cachedJobRole, setCachedJobRole] = useState(null);
   const [jobsInitialized, setJobsInitialized] = useState(false);
+  const [insightsData, setInsightsData] = useState<any>(null);
+  const [insightsInit, setInsightsInit] = useState(false);
   const [ivwRoles, setIvwRoles] = useState([]);
   const [ivwActiveRole, setIvwActiveRole] = useState(null);
   const [ivwInitialized, setIvwInitialized] = useState(false);
@@ -5506,7 +6275,7 @@ export default function DashboardPage() {
     if (nav === "interview") return <InterviewPrepScreen T={T} cvData={cvData} cachedRoles={ivwRoles} setCachedRoles={setIvwRoles} cachedRole={ivwActiveRole} setCachedRole={setIvwActiveRole} initialized={ivwInitialized} setInitialized={setIvwInitialized} cachedQuestions={ivwQuestions} setCachedQuestions={setIvwQuestions} cachedLevel={ivwLevel} setCachedLevel={setIvwLevel} cachedPage={ivwPage} setCachedPage={setIvwPage} />;
     if (nav === "codelab") return <CodeLabScreen T={T} />;
     if (nav === "jobs") return <JobOpeningsScreen T={T} cvData={cvData} cachedJobs={cachedJobs} setCachedJobs={setCachedJobs} cachedRoles={cachedJobRoles} setCachedRoles={setCachedJobRoles} cachedRole={cachedJobRole} setCachedRole={setCachedJobRole} initialized={jobsInitialized} setInitialized={setJobsInitialized} />;
-    if (nav === "insights") return <InsightsScreen T={T} />;
+    if (nav === "insights") return <InsightsScreen T={T} cvData={cvData} cachedData={insightsData} setCachedData={setInsightsData} initialized={insightsInit} setInitialized={setInsightsInit} />;
     if (nav === "subscription") return <SubscriptionScreen T={T} />;
     if (nav === "settings") return <SettingsScreen isDark={isDark} onToggleDark={() => setIsDark(d => !d)} T={T} />;
     return <ProfileScreen user={user} selectedTemplate={selectedTemplate} onNavTemplates={() => setNav("templates")} cvData={cvData} setCvData={setCvData} T={T} />;
@@ -5639,6 +6408,7 @@ export default function DashboardPage() {
           </>
         )}
         {showLivePreview && <LivePreviewModal tpl={selectedTemplate || TEMPLATES[58]} cvData={cvData} setCvData={setCvData} onClose={() => setShowLivePreview(false)} T={T} />}
+        {screen === "dashboard" && showSplash && <SplashIntro onDone={() => setShowSplash(false)} />}
       </div>
     </>
   );

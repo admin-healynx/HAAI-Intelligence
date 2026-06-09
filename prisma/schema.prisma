@@ -46,7 +46,8 @@ model Profile {
   education      Education[]
   skills         Skill[]
   projects       Project[]
-  certifications Certification[]
+  certifications   Certification[]
+  jobApplications  JobApplication[]
 }
 
 model Experience {
@@ -104,4 +105,25 @@ model Certification {
   sortOrder Int      @default(0)
   createdAt DateTime @default(now())
   profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+}
+
+model JobApplication {
+  id           String   @id @default(cuid())
+  profileId    String
+  jobTitle     String
+  company      String
+  location     String?
+  salary       String?
+  jobType      String?
+  mode         String?
+  source       String?
+  sourceUrl    String?
+  description  String?
+  requirements String[]
+  matchScore   Int      @default(0)
+  status       String   @default("applied")
+  notes        String?
+  appliedAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  profile      Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
 }
